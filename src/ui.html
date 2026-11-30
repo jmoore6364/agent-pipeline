@@ -1,0 +1,444 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Agent pipeline</title>
+<style>
+  :root {
+    color-scheme: light dark;
+    --bg: #f6f7f9; --panel: #fff; --line: #dfe3e8; --text: #1b1f24; --muted: #66707c;
+    --accent: #2f6fed; --accent-text: #fff;
+    --green: #1a7f37; --amber: #9a6700; --red: #c62828; --blue: #2f6fed;
+    --green-bg: #e6f4ea; --amber-bg: #fff4d6; --red-bg: #fde8e8; --blue-bg: #e7efff; --grey-bg: #eceff3;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #0f1216; --panel: #181c22; --line: #2b323b; --text: #e6e9ed; --muted: #97a1ad;
+      --accent: #5b8ff5; --accent-text: #0f1216;
+      --green: #5fd07f; --amber: #e3b341; --red: #ff7b72; --blue: #7fa9ff;
+      --green-bg: #173322; --amber-bg: #3a2f10; --red-bg: #3d1a1a; --blue-bg: #18274a; --grey-bg: #252b33;
+    }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--text); font: 14px/1.45 system-ui, "Segoe UI", sans-serif; }
+  main { max-width: 1120px; margin: 0 auto; padding: 20px 20px 60px; }
+  header { display: flex; align-items: center; gap: 20px; flex-wrap: wrap; margin-bottom: 18px; }
+  h1 { font-size: 20px; margin: 0; }
+  h2 { font-size: 15px; margin: 0 0 10px; }
+  .usage { flex: 1; min-width: 260px; }
+  .usage .nums { display: flex; justify-content: space-between; color: var(--muted); font-size: 13px; }
+  .bar { height: 8px; border-radius: 4px; background: var(--grey-bg); overflow: hidden; margin-top: 4px; }
+  .bar > div { height: 100%; background: var(--accent); }
+  .bar.warn > div { background: var(--amber); } .bar.full > div { background: var(--red); }
+  .panel { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 16px; margin-bottom: 16px; }
+  .row { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+  .spacer { flex: 1; }
+  .muted { color: var(--muted); } .small { font-size: 12.5px; }
+  button { font: inherit; padding: 6px 12px; border-radius: 6px; border: 1px solid var(--line); background: var(--panel); color: var(--text); cursor: pointer; }
+  button:hover { border-color: var(--muted); }
+  button.primary { background: var(--accent); border-color: var(--accent); color: var(--accent-text); font-weight: 600; }
+  button.danger { color: var(--red); }
+  button.link { border: 0; background: none; padding: 0; color: var(--accent); }
+  button:disabled { opacity: .5; cursor: default; }
+  input, select { font: inherit; padding: 6px 8px; border-radius: 6px; border: 1px solid var(--line); background: var(--panel); color: var(--text); }
+  a { color: var(--accent); text-decoration: none; } a:hover { text-decoration: underline; }
+  .tabs { display: flex; gap: 6px; flex-wrap: wrap; margin-bottom: 14px; align-items: center; }
+  .tab { border-radius: 16px; padding: 5px 14px; }
+  .tab.on { background: var(--text); color: var(--bg); border-color: var(--text); }
+  .dot { width: 9px; height: 9px; border-radius: 50%; background: var(--muted); display: inline-block; }
+  .dot.on { background: var(--green); box-shadow: 0 0 0 3px var(--green-bg); }
+  table { width: 100%; border-collapse: collapse; }
+  th { text-align: left; font-weight: 600; color: var(--muted); font-size: 12.5px; padding: 6px 8px; border-bottom: 1px solid var(--line); }
+  td { padding: 8px; border-bottom: 1px solid var(--line); vertical-align: top; }
+  tr:last-child td { border-bottom: 0; }
+  td.num, th.num { text-align: right; white-space: nowrap; }
+  td button { padding: 3px 10px; font-size: 13px; }
+  .badge { display: inline-block; padding: 1px 9px; border-radius: 10px; font-size: 12px; font-weight: 600; white-space: nowrap; background: var(--grey-bg); color: var(--muted); }
+  .badge.ready { background: var(--green-bg); color: var(--green); }
+  .badge.running { background: var(--amber-bg); color: var(--amber); }
+  .badge.review { background: var(--blue-bg); color: var(--blue); }
+  .badge.blocked, .badge.halted { background: var(--red-bg); color: var(--red); }
+  .stages { display: flex; gap: 8px; flex-wrap: wrap; margin: 12px 0 4px; }
+  .stage { border: 1px solid var(--line); border-radius: 6px; padding: 6px 10px; font-size: 13px; }
+  .stage.now { border-color: var(--amber); background: var(--amber-bg); }
+  .stage b { display: block; }
+  pre { margin: 0; white-space: pre-wrap; word-break: break-word; font: 12.5px/1.5 ui-monospace, Consolas, monospace; }
+  .log { background: var(--bg); border-radius: 6px; padding: 10px; margin-top: 12px; max-height: 240px; overflow: auto; }
+  .notice { border-left: 3px solid var(--amber); background: var(--amber-bg); padding: 8px 12px; border-radius: 4px; margin-bottom: 12px; }
+  .error { border-left-color: var(--red); background: var(--red-bg); }
+  dialog { border: 1px solid var(--line); border-radius: 10px; background: var(--panel); color: var(--text); padding: 20px; width: min(900px, 92vw); max-height: 88vh; }
+  dialog::backdrop { background: rgba(0,0,0,.45); }
+  .form { display: grid; grid-template-columns: 1fr 140px; gap: 10px 14px; align-items: center; margin: 14px 0; }
+  .form small { grid-column: 1 / -1; color: var(--muted); margin-top: -6px; }
+  .files { display: flex; gap: 6px; flex-wrap: wrap; margin: 12px 0; }
+  .viewer { background: var(--bg); border-radius: 6px; padding: 12px; max-height: 50vh; overflow: auto; }
+  #toast { position: fixed; bottom: 20px; left: 50%; transform: translateX(-50%); background: var(--red); color: #fff; padding: 10px 16px; border-radius: 6px; display: none; max-width: 80vw; }
+</style>
+</head>
+<body>
+<main>
+  <header>
+    <h1>Agent pipeline</h1>
+    <div class="usage" id="usage"></div>
+    <button id="limits">Limits</button>
+  </header>
+  <div class="tabs" id="tabs"></div>
+  <div id="repo"></div>
+</main>
+
+<dialog id="settings">
+  <h2>Limits</h2>
+  <p class="muted small">Amounts are the Claude CLI's estimate of usage at API prices. On a subscription nothing is charged; the estimate tracks how much of your allowance the agents use. Limits cover all repos together and apply to runners that are already going.</p>
+  <form method="dialog" id="settingsForm">
+    <div class="form">
+      <label for="maxAgents">Agents running at once</label><input id="maxAgents" type="number" min="1" step="1">
+      <label for="dailyBudgetUsd">Per day ($), API key only</label><input id="dailyBudgetUsd" type="number" min="0" step="1">
+      <label for="maxStoriesPerDay">Stories started per day, API key only</label><input id="maxStoriesPerDay" type="number" min="0" step="1">
+      <small>On a subscription there are no daily caps. When the plan's usage limit is reached the runner waits and carries on when it resets.</small>
+      <label for="storyBudgetUsd">Per story, all stages ($)</label><input id="storyBudgetUsd" type="number" min="0" step="1">
+      <label for="stageBudgetUsd">Per agent stage ($)</label><input id="stageBudgetUsd" type="number" min="0" step="1">
+      <label for="model">Model</label><input id="model" placeholder="CLI default">
+      <small>For example "sonnet" for cheaper runs. Empty uses the CLI's default model.</small>
+      <label for="planModel">Model for planning</label><input id="planModel" placeholder="same as Model">
+      <label for="reviewModel">Model for review</label><input id="reviewModel" placeholder="same as Model">
+      <small>Planning and review only read code, so they can run on a cheaper model than the one that writes it.</small>
+      <label for="useApiKey">Bill my API key instead of my subscription</label><input id="useApiKey" type="checkbox" style="justify-self:start">
+    </div>
+    <div class="row"><span class="spacer"></span><button value="cancel">Cancel</button><button class="primary" value="save">Save</button></div>
+  </form>
+</dialog>
+
+<dialog id="run">
+  <div class="row"><h2 id="runTitle" style="margin:0"></h2><span class="spacer"></span><button id="runClose">Close</button></div>
+  <div id="runBody"></div>
+</dialog>
+
+<div id="toast"></div>
+
+<script>
+const TOKEN = '__TOKEN__'
+const $ = (id) => document.getElementById(id)
+let S = null
+let current = localStorage.getItem('repo') || ''
+let busy = false
+
+// Builds an element. Text always goes in as text, never as HTML.
+function h(tag, attrs, ...children) {
+  const el = document.createElement(tag)
+  for (const [key, value] of Object.entries(attrs || {})) {
+    if (value === false || value == null) continue
+    if (key === 'onclick') el.addEventListener('click', value)
+    else if (key === 'class') el.className = value
+    else el.setAttribute(key, value === true ? '' : value)
+  }
+  for (const child of children.flat()) {
+    if (child == null || child === false) continue
+    el.append(child.nodeType ? child : document.createTextNode(String(child)))
+  }
+  return el
+}
+
+function toast(message) {
+  $('toast').textContent = message
+  $('toast').style.display = 'block'
+  clearTimeout(toast.timer)
+  toast.timer = setTimeout(() => ($('toast').style.display = 'none'), 6000)
+}
+
+async function api(path, body) {
+  const res = await fetch(path, {
+    method: body ? 'POST' : 'GET',
+    headers: { 'x-pipeline-token': TOKEN, ...(body ? { 'Content-Type': 'application/json' } : {}) },
+    body: body ? JSON.stringify(body) : undefined
+  })
+  const data = await res.json()
+  if (!res.ok) throw new Error(data.error || 'Request failed')
+  return data
+}
+
+async function act(path, body, then) {
+  if (busy) return
+  busy = true
+  document.body.style.cursor = 'progress'
+  try {
+    const result = await api(path, body)
+    await refresh()
+    if (then) then(result)
+  } catch (error) {
+    toast(error.message)
+  } finally {
+    busy = false
+    document.body.style.cursor = ''
+  }
+}
+
+const money = (n) => `$${Number(n || 0).toFixed(2)}`
+function ago(iso) {
+  if (!iso) return ''
+  const s = Math.max(0, Math.round((Date.now() - new Date(iso)) / 1000))
+  if (s < 90) return `${s}s`
+  if (s < 5400) return `${Math.round(s / 60)}m`
+  return `${(s / 3600).toFixed(1)}h`
+}
+const duration = (seconds) => (seconds < 90 ? `${seconds}s` : `${Math.round(seconds / 60)}m`)
+const when = (stamp) => {
+  const d = new Date(stamp.replace(/T(\d\d)-(\d\d)-(\d\d)$/, 'T$1:$2:$3Z'))
+  return d.toLocaleString([], { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' })
+}
+
+// ---------------------------------------------------------------- render
+
+function renderUsage() {
+  const { today, settings } = S
+  if (!settings.useApiKey) {
+    // On a subscription there are no daily caps: the plan's own usage limit is the stop.
+    $('usage').replaceChildren(h('div', { class: 'nums' },
+      h('span', {}, `Today: ${money(today.costUsd)} estimated usage on your subscription`),
+      h('span', {}, `${today.stories} ${today.stories === 1 ? 'story' : 'stories'} started · up to ${settings.maxAgents} agents at once`)))
+    return
+  }
+  const share = settings.dailyBudgetUsd ? today.costUsd / settings.dailyBudgetUsd : 1
+  $('usage').replaceChildren(
+    h('div', { class: 'nums' },
+      h('span', {}, `Today: ${money(today.costUsd)} of ${money(settings.dailyBudgetUsd)} estimated usage`),
+      h('span', {}, `${today.stories} of ${settings.maxStoriesPerDay} stories started`)),
+    h('div', { class: `bar ${share >= 0.98 ? 'full' : share >= 0.75 ? 'warn' : ''}` },
+      h('div', { style: `width:${Math.min(100, share * 100)}%` }))
+  )
+}
+
+function renderTabs() {
+  if (!S.repos.find((r) => r.name === current)) current = S.repos[0]?.name || ''
+  $('tabs').replaceChildren(
+    ...S.repos.map((r) =>
+      h('button', { class: `tab ${r.name === current ? 'on' : ''}`, onclick: () => { current = r.name; localStorage.setItem('repo', current); render() } },
+        r.runnerPid ? '● ' : '', r.name)),
+    h('button', { class: 'link', onclick: addRepo }, '+ Add a repo')
+  )
+}
+
+function addRepo() {
+  const dir = prompt('Folder of a git repository on this computer (it must have a GitHub remote):')
+  if (dir) act('/api/repos', { path: dir.trim() })
+}
+
+function runnerPanel(repo) {
+  const status = repo.status
+  const batch = repo.runnerPid && status?.batch
+  const work = (repo.runnerPid && status?.work) || []
+  const stories = batch ? batch.stories.map((n) => `#${n}`).join(', ') : ''
+  const top = h('div', { class: 'row' },
+    h('span', { class: `dot ${repo.runnerPid ? 'on' : ''}` }),
+    h('strong', {}, repo.runnerPid ? (batch ? `Working on ${stories}` : 'Runner is watching for queued stories') : 'Runner is stopped'),
+    repo.runnerPid && status?.note ? h('span', { class: 'muted' }, status.note) : null,
+    h('span', { class: 'spacer' }),
+    repo.runnerPid
+      ? h('button', { class: 'danger', onclick: () => { if (confirm(batch ? `Stop the runner? Work in progress on ${stories} is thrown away and the stories go back in the queue.` : 'Stop the runner?')) act('/api/runner', { repo: repo.name, action: 'stop' }) } }, 'Stop runner')
+      : h('button', { class: 'primary', disabled: !repo.configFound, onclick: () => act('/api/runner', { repo: repo.name, action: 'start' }) }, 'Start runner')
+  )
+  const panel = h('div', { class: 'panel' }, top)
+
+  // One row per piece of work going on now: the batch's shared work, or a story.
+  for (const item of work) {
+    const done = item.stages || []
+    panel.append(h('div', { style: 'margin-top:12px' },
+      h('strong', {}, item.number ? `#${item.number} ` : ''), item.title,
+      h('span', { class: 'muted small' },
+        `  started ${ago(item.startedAt)} ago · ${money(done.reduce((sum, s) => sum + s.costUsd, 0))} of ${money(S.settings.storyBudgetUsd)} story cap used`)))
+    panel.append(h('div', { class: 'stages' },
+      ...done.map((s) => h('div', { class: 'stage' }, h('b', {}, s.stage), `${duration(s.seconds)} · ${money(s.costUsd)}`)),
+      item.stage ? h('div', { class: 'stage now' }, h('b', {}, item.stage), `running ${ago(item.stageStartedAt)}`) : null))
+  }
+  if (batch && batch.stories.length > 1) {
+    const waiting = batch.stories.filter((n) => (status.running || []).includes(n) && !work.some((w) => w.number === n))
+    panel.append(h('div', { class: 'muted small' },
+      `One pull request for the batch, on branch ${batch.branch}.`,
+      waiting.length ? ` Not being worked on right now (merged into the batch, or waiting their turn): ${waiting.map((n) => `#${n}`).join(', ')}.` : ''))
+  }
+  if (!repo.runnerPid) {
+    panel.append(h('p', { class: 'muted small', style: 'margin:10px 0 0' },
+      `Queued stories wait until the runner is started. It builds everything that is queued as one batch, up to ${S.settings.maxAgents} agents at once, and opens one pull request for it. It merges only in a repo whose config turns on autoMerge.`))
+  }
+  if (repo.log) panel.append(h('div', { class: 'log' }, h('pre', {}, repo.log)))
+  return panel
+}
+
+// Queue clicks show at once and are sent one after another; none is dropped.
+// `pending` holds the state each clicked issue is going to, until GitHub has it.
+const pending = new Map() // "repo#number" -> { state, id }
+let sending = Promise.resolve()
+let clicks = 0
+
+function setQueued(repo, issue, queued) {
+  const key = `${repo.name}#${issue.number}`
+  const id = ++clicks
+  pending.set(key, { state: queued ? 'ready' : '', id })
+  render()
+  sending = sending.then(async () => {
+    try {
+      await api('/api/queue', { repo: repo.name, issue: issue.number, queued })
+    } catch (error) {
+      toast(`#${issue.number}: ${error.message}`)
+    }
+    if (pending.get(key)?.id === id) pending.delete(key)
+    await refresh()
+  })
+}
+
+function pullsPanel(repo) {
+  if (!repo.prs?.length) return null
+  const merge = (pr) => () => {
+    if (!confirm(`Merge pull request #${pr.number} into the base branch and delete its branch?\n\n${pr.title}`)) return
+    act('/api/merge', { repo: repo.name, number: pr.number }, (result) => {
+      if (result.how === 'waiting') toast(`#${pr.number} is not merged yet: GitHub will merge it once the base branch requirements are met.`)
+    })
+  }
+  return h('div', { class: 'panel' },
+    h('h2', {}, `Pull requests waiting for you (${repo.prs.length})`),
+    h('p', { class: 'muted small', style: 'margin:0 0 8px' }, 'Queued stories start once these are merged or closed.'),
+    h('table', {}, h('tbody', {}, ...repo.prs.map((pr) => h('tr', {},
+      h('td', {}, h('a', { href: pr.url, target: '_blank', rel: 'noreferrer' }, `#${pr.number}`)),
+      h('td', {}, pr.title),
+      h('td', { class: 'num' }, h('button', { class: 'primary', onclick: merge(pr) }, 'Merge')))))))
+}
+
+function storyAction(repo, issue) {
+  const queue = (queued) => () => setQueued(repo, issue, queued)
+  if (issue.state === 'ready') return h('button', { onclick: queue(false) }, 'Remove from queue')
+  if (issue.state === 'running') return h('span', { class: 'muted small' }, 'in progress')
+  if (issue.state === 'blocked') return h('button', { onclick: queue(true) }, 'Try again')
+  if (issue.state === 'review') return h('span', { class: 'muted small' }, 'PR open')
+  if (!issue.mine) return h('span', { class: 'muted small', title: 'The issue text becomes agent instructions, so only your own issues run.' }, 'not your issue')
+  if (issue.subStories) return h('button', { class: 'primary', title: 'Builds its open sub-stories as one batch and one pull request.', onclick: queue(true) }, 'Queue feature')
+  if (!issue.criteria) return h('span', { class: 'muted small', title: 'Add a "- [ ]" checklist of acceptance criteria.' }, 'no checklist')
+  return h('button', { class: 'primary', onclick: queue(true) }, 'Queue')
+}
+
+function storiesPanel(repo) {
+  const order = { running: 0, ready: 1, blocked: 2, review: 3, '': 4 }
+  const issues = repo.issues
+    .map((issue) => {
+      const change = pending.get(`${repo.name}#${issue.number}`)
+      return change ? { ...issue, state: change.state } : issue
+    })
+    .sort((a, b) => order[a.state] - order[b.state] || a.number - b.number)
+  const prFor = (number) => repo.runs.find((r) => r.issue === number && r.outcome === 'review')?.detail
+  return h('div', { class: 'panel' },
+    h('h2', {}, `Open issues (${issues.length})`),
+    repo.error ? h('div', { class: 'notice error' }, `Could not read issues from GitHub: ${repo.error}`) : null,
+    issues.length === 0 ? h('p', { class: 'muted' }, repo.issuesLoaded ? 'No open issues.' : 'Reading issues from GitHub…') :
+    h('table', {},
+      h('thead', {}, h('tr', {}, h('th', {}, '#'), h('th', {}, 'Story'), h('th', { class: 'num' }, 'Criteria'), h('th', {}, 'Pipeline'), h('th', {}, ''))),
+      h('tbody', {}, ...issues.map((issue) => {
+        const pr = issue.state === 'review' && prFor(issue.number)
+        return h('tr', {},
+          h('td', {}, h('a', { href: issue.url, target: '_blank', rel: 'noreferrer' }, `#${issue.number}`)),
+          h('td', {}, issue.title, issue.labels.length ? h('span', { class: 'muted small' }, `  ${issue.labels.join(', ')}`) : null),
+          h('td', { class: 'num' }, issue.subStories ? `feature · ${issue.subStories} sub-${issue.subStories === 1 ? 'story' : 'stories'}` : issue.criteria || '–'),
+          h('td', {}, issue.state ? h('span', { class: `badge ${issue.state}` }, issue.state) : h('span', { class: 'muted' }, '–'),
+            pr ? [' ', h('a', { href: pr, target: '_blank', rel: 'noreferrer' }, 'pull request')] : null),
+          h('td', { class: 'num' }, storyAction(repo, issue)))
+      }))))
+}
+
+function runsPanel(repo) {
+  return h('div', { class: 'panel' },
+    h('h2', {}, 'Past runs'),
+    repo.runs.length === 0 ? h('p', { class: 'muted' }, 'No runs yet.') :
+    h('table', {},
+      h('thead', {}, h('tr', {}, h('th', {}, 'Started'), h('th', {}, 'Story'), h('th', {}, 'Result'), h('th', { class: 'num' }, 'Time'), h('th', { class: 'num' }, 'Est. usage'), h('th', { class: 'num' }, 'Fix rounds'), h('th', {}, ''))),
+      h('tbody', {}, ...repo.runs.map((run) => h('tr', {},
+        h('td', {}, when(run.stamp)),
+        h('td', {}, run.issue ? `#${run.issue} ${run.title}` : run.title),
+        h('td', {}, h('span', { class: `badge ${run.outcome}` }, run.outcome === 'review' ? 'PR opened' : run.outcome)),
+        h('td', { class: 'num' }, `${run.minutes}m`),
+        h('td', { class: 'num' }, money(run.costUsd)),
+        h('td', { class: 'num' }, run.fixRounds),
+        h('td', { class: 'num' }, h('button', { class: 'link', onclick: () => openRun(repo, run) }, 'Details')))))))
+}
+
+function render() {
+  if (!S) return
+  renderUsage()
+  renderTabs()
+  const repo = S.repos.find((r) => r.name === current)
+  if (!repo) {
+    $('repo').replaceChildren(h('div', { class: 'panel' },
+      h('h2', {}, 'No repos yet'),
+      h('p', { class: 'muted' }, 'Add a repo above, or run "agent-pipeline init" inside one. Each repo needs an agent-pipeline.config.mjs that lists its setup steps and checks.')))
+    return
+  }
+  $('repo').replaceChildren(...[
+    h('div', { class: 'row muted small', style: 'margin-bottom:10px' },
+      h('span', {}, repo.path), h('span', { class: 'spacer' }),
+      h('button', { class: 'link', onclick: () => { if (confirm(`Remove ${repo.name} from this list? Its run records are kept.`)) act('/api/repos/remove', { repo: repo.name }) } }, 'Remove repo')),
+    repo.configFound ? null : h('div', { class: 'notice' }, 'This repo has no agent-pipeline.config.mjs, so the runner will not start. Run "agent-pipeline init" in the repo and fill in its checks.'),
+    runnerPanel(repo), pullsPanel(repo), storiesPanel(repo), runsPanel(repo)].filter(Boolean))
+}
+
+// ---------------------------------------------------------------- run details
+
+async function openRun(repo, run) {
+  const ref = `repo=${encodeURIComponent(repo.name)}&issue=${run.issue}&stamp=${run.stamp}`
+  $('runTitle').textContent = run.issue ? `#${run.issue} ${run.title}` : run.title
+  const viewer = h('div', { class: 'viewer' }, h('pre', {}, run.detail || ''))
+  const show = async (name) => {
+    try {
+      viewer.firstChild.textContent = (await api(`/api/file?${ref}&name=${encodeURIComponent(name)}`)).text
+      viewer.scrollTop = 0
+    } catch (error) {
+      toast(error.message)
+    }
+  }
+  const body = $('runBody')
+  body.replaceChildren(
+    h('p', {}, h('span', { class: `badge ${run.outcome}` }, run.outcome === 'review' ? 'PR opened' : run.outcome),
+      `  ${when(run.stamp)} · ${run.minutes}m · ${money(run.costUsd)} estimated usage`),
+    h('div', { class: 'stages' }, ...run.stages.map((s) => h('div', { class: 'stage' }, h('b', {}, s.stage), `${duration(s.seconds)} · ${money(s.costUsd)} · ${s.turns ?? '?'} turns`))),
+    h('div', { class: 'files', id: 'runFiles' }, h('button', { onclick: () => (viewer.firstChild.textContent = run.detail || '') }, 'Result')),
+    viewer)
+  $('run').showModal()
+  try {
+    const { files } = await api(`/api/run?${ref}`)
+    $('runFiles').append(...files.map((f) => h('button', { onclick: () => show(f.name) }, f.name)))
+  } catch (error) {
+    toast(error.message)
+  }
+}
+$('runClose').addEventListener('click', () => $('run').close())
+
+// ---------------------------------------------------------------- settings
+
+const NUMBER_FIELDS = ['maxAgents', 'dailyBudgetUsd', 'maxStoriesPerDay', 'storyBudgetUsd', 'stageBudgetUsd']
+const MODEL_FIELDS = ['model', 'planModel', 'reviewModel']
+$('limits').addEventListener('click', () => {
+  if (!S) return
+  for (const key of NUMBER_FIELDS) $(key).value = S.settings[key]
+  for (const key of MODEL_FIELDS) $(key).value = S.settings[key] || ''
+  $('useApiKey').checked = S.settings.useApiKey
+  $('settings').showModal()
+})
+$('settings').addEventListener('close', () => {
+  if ($('settings').returnValue !== 'save') return
+  const body = { useApiKey: $('useApiKey').checked }
+  for (const key of MODEL_FIELDS) body[key] = $(key).value
+  for (const key of NUMBER_FIELDS) body[key] = $(key).value
+  act('/api/settings', body)
+})
+
+// ---------------------------------------------------------------- loop
+
+async function refresh() {
+  try {
+    S = await api('/api/state')
+    render()
+  } catch (error) {
+    toast(`${error.message}. Is the UI server still running?`)
+  }
+}
+refresh()
+setInterval(() => { if (!busy && !document.hidden) refresh() }, 4000)
+</script>
+</body>
+</html>
