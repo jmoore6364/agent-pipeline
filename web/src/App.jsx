@@ -1,0 +1,320 @@
+import { AnimatePresence, motion } from 'motion/react'
+import { useCallback, useEffect, useRef, useState } from 'react'
+import { listen, post } from './api.js'
+import { attention, chatBus, notable, parseLog } from './lib.js'
+import { Button, ConfirmButton, Dot, Pill } from './ui.jsx'
+import Agents from './views/Agents.jsx'
+import Bridge from './views/Bridge.jsx'
+import Limits from './views/Limits.jsx'
+import Memory from './views/Memory.jsx'
+import Proposals from './views/Proposals.jsx'
+import Queue from './views/Queue.jsx'
+import Runs from './views/Runs.jsx'
+import Skills from './views/Skills.jsx'
+import Usage from './views/Usage.jsx'
+
+const VIEWS = [
+  { id: 'bridge', name: 'Bridge', view: Bridge },
+  { id: 'queue', name: 'Queue', view: Queue },
+  { id: 'agents', name: 'Agents', view: Agents },
+  { id: 'skills', name: 'Skills', view: Skills },
+  { id: 'memory', name: 'Memory', view: Memory },
+  { id: 'proposals', name: 'Proposals', view: Proposals },
+  { id: 'usage', name: 'Usage', view: Usage },
+  { id: 'runs', name: 'Runs', view: Runs },
+  { id: 'limits', name: 'Limits', view: Limits }
+]
+
+const TOAST_EDGE = { mint: 'border-mint', amber: 'border-amber', coral: 'border-coral', cyan: 'border-cyan' }
+
+function Logo() {
+  return (
+    <svg aria-hidden="true" width="40" height="40" viewBox="0 0 120 120">
+      <circle cx="60" cy="60" r="52" fill="none" stroke="#1D2B44" strokeWidth="6" />
+      <g className="spin-slow">
+        <path d="M60 8 A52 52 0 0 1 112 60" fill="none" stroke="#FFB454" strokeWidth="6" strokeLinecap="round" />
+        <path d="M60 112 A52 52 0 0 1 8 60" fill="none" stroke="#5CD6FF" strokeWidth="6" strokeLinecap="round" />
+      </g>
+      <circle cx="60" cy="60" r="14" fill="#FFB454" />
+    </svg>
+  )
+}
+
+/** Registers a repo from its folder, and writes a starter config into it if it has none. */
+function AddRepo({ fail, onAdded }) {
+  const [open, setOpen] = useState(false)
+  const [dir, setDir] = useState('')
+  const [busy, setBusy] = useState(false)
+  if (!open) {
+    return (
+      <button type="button" onClick={() => setOpen(true)} className="min-h-11 rounded border border-dashed border-edge bg-transparent px-2 text-left text-xs text-cyan hover:border-cyan">
+        + Add repository
+      </button>
+    )
+  }
+  const add = async (event) => {
+    event.preventDefault()
+    setBusy(true)
+    try {
+      onAdded(await post('repos', { path: dir }))
+      setDir('')
+      setOpen(false)
+    } catch (error) {
+      fail(error)
+    }
+    setBusy(false)
+  }
+  return (
+    <form onSubmit={add} className="flex flex-col gap-2">
+      <label className="flex flex-col gap-1">
+        <span className="text-xs text-dim">Folder of a git repo with a GitHub remote</span>
+        <input
+          autoFocus
+          value={dir}
+          onChange={(e) => setDir(e.target.value)}
+          placeholder="C:\Projects\my-repo"
+          className="min-h-11 box-border rounded border border-edge bg-ink px-2 font-mono text-xs text-text placeholder:text-dim"
+        />
+      </label>
+      <div className="flex gap-2">
+        <Button tone="mint" type="submit" disabled={busy || !dir.trim()} className="flex-1">
+          {busy ? 'Adding…' : 'Add'}
+        </Button>
+        <Button onClick={() => setOpen(false)}>Cancel</Button>
+      </div>
+    </form>
+  )
+}
+
+export default function App() {
+  const [state, setState] = useState(null)
+  const [linked, setLinked] = useState(false)
+  const [view, setView] = useState(() => location.hash.slice(1) || 'bridge')
+  const [repoName, setRepoName] = useState('')
+  const [toasts, setToasts] = useState([])
+  const [alerts, setAlerts] = useState(() => ('Notification' in window ? Notification.permission : 'denied'))
+  const seen = useRef(null)
+
+  const toast = useCallback((entry) => {
+    const id = `${Date.now()}-${Math.random()}`
+    setToasts((list) => [...list.slice(-3), { id, ...entry }])
+    setTimeout(() => setToasts((list) => list.filter((t) => t.id !== id)), 9000)
+  }, [])
+
+  const fail = useCallback((error) => toast({ tone: 'coral', title: 'That did not work', text: error.message }), [toast])
+
+  // New log lines worth knowing about, and new alerts, become toasts, and
+  // desktop notifications whenever this page is not the window in front.
+  const announce = useCallback(
+    (next) => {
+      const keys = new Set()
+      const fresh = []
+      for (const repo of next.repos) {
+        for (const line of parseLog(repo.log)) {
+          const key = `${repo.name} ${line.key}`
+          keys.add(key)
+          const note = notable(line.text)
+          if (note && seen.current && !seen.current.has(key)) fresh.push({ repo, title: note.title, tone: note.tone, text: line.text, key })
+        }
+        for (const alert of attention(repo)) {
+          keys.add(alert.key)
+          if (seen.current && !seen.current.has(alert.key)) fresh.push({ repo, ...alert })
+        }
+      }
+      // The first state only sets what has been seen, so opening the page does not replay old news.
+      const first = !seen.current
+      seen.current = keys
+      if (first) return
+      for (const item of fresh) {
+        toast({ tone: item.tone, title: item.title, text: item.text })
+        if ((document.hidden || !document.hasFocus()) && 'Notification' in window && Notification.permission === 'granted') {
+          const n = new Notification(`${item.title} · ${item.repo.name}`, {
+            body: item.text,
+            tag: item.key,
+            requireInteraction: item.tone === 'coral'
+          })
+          n.onclick = () => {
+            window.focus()
+            location.hash = 'bridge'
+            n.close()
+          }
+        }
+      }
+    },
+    [toast]
+  )
+
+  // The tab title counts what needs you, so it shows from another tab too.
+  useEffect(() => {
+    const count = state ? state.repos.reduce((sum, r) => sum + attention(r).length, 0) : 0
+    document.title = count ? `(${count}) Agent Command` : 'Agent Command'
+  }, [state])
+
+  useEffect(
+    () =>
+      listen((event, data) => {
+        if (event === 'state') {
+          setState(data)
+          announce(data)
+        } else if (event === 'chat') {
+          chatBus.dispatchEvent(new CustomEvent('chat', { detail: data }))
+        }
+      }, setLinked),
+    [announce]
+  )
+
+  useEffect(() => {
+    const onHash = () => setView(location.hash.slice(1) || 'bridge')
+    window.addEventListener('hashchange', onHash)
+    return () => window.removeEventListener('hashchange', onHash)
+  }, [])
+
+  const repo = state?.repos.find((r) => r.name === repoName) || state?.repos.find((r) => r.runnerPid) || state?.repos[0] || null
+  const current = VIEWS.find((v) => v.id === view) || VIEWS[0]
+  const View = current.view
+
+  const runner = (action) => post('runner', { repo: repo.name, action }).catch(fail)
+
+  return (
+    <div className="flex min-h-full flex-wrap items-stretch">
+      <nav aria-label="Sections" className="box-border flex flex-1 basis-52 flex-col gap-5 border-r border-line bg-deck px-4 py-6">
+        <div className="flex items-center gap-3">
+          <Logo />
+          <div className="flex flex-col gap-0.5">
+            <span className="text-lg font-bold tracking-[0.14em]">AGENT COMMAND</span>
+            <span className="font-mono text-[11px] tracking-[0.08em] text-dim">LOCAL · {location.host}</span>
+          </div>
+        </div>
+        <div className="flex flex-col gap-1.5">
+          {VIEWS.map((v, i) => (
+            <a
+              key={v.id}
+              href={`#${v.id}`}
+              aria-current={v.id === current.id ? 'page' : undefined}
+              className={`flex min-h-11 items-center rounded-[22px_4px_4px_22px] px-4 text-sm font-semibold tracking-[0.12em] uppercase no-underline transition-colors ${
+                v.id === current.id ? 'bg-amber font-bold text-[#1a1203]' : 'border border-line bg-panel text-text hover:border-cyan'
+              }`}
+            >
+              {String(i + 1).padStart(2, '0')} · {v.name}
+            </a>
+          ))}
+        </div>
+        <div className="flex flex-col gap-2.5 rounded-md border border-line bg-panel p-3.5">
+          <span className="label">Repositories</span>
+          {state?.repos.length === 0 && <span className="text-xs text-dim">None yet. Add one below.</span>}
+          {state?.repos.map((r) => (
+            <button
+              key={r.name}
+              type="button"
+              onClick={() => setRepoName(r.name)}
+              aria-pressed={repo?.name === r.name}
+              className={`flex min-h-11 items-center gap-2 rounded border bg-transparent px-2 text-left font-mono text-xs ${
+                repo?.name === r.name ? 'border-cyan text-text' : 'border-transparent text-dim hover:border-edge'
+              }`}
+            >
+              <Dot tone={r.runnerPid ? 'mint' : 'off'} pulse={Boolean(r.runnerPid)} />
+              <span className="min-w-0 break-all">{r.name}</span>
+            </button>
+          ))}
+          <AddRepo
+            fail={fail}
+            onAdded={(added) => {
+              setRepoName(added.name)
+              toast({
+                tone: 'mint',
+                title: `${added.name} added`,
+                text: added.wroteConfig
+                  ? added.kind
+                    ? `Wrote ${added.config} for a ${added.kind} repo. Run its checks on your base branch once, and skip any test that already fails there, before you start the runner.`
+                    : `A starter config is in ${added.config}, but no language was recognised. Add its setup and checks before you start the runner.`
+                  : 'It already had a config, so it is ready for a runner.'
+              })
+            }}
+          />
+        </div>
+        <a href="/classic" className="mt-auto text-xs text-dim">
+          Open the classic page
+        </a>
+      </nav>
+
+      <main className="box-border flex min-w-0 flex-[999] basis-[560px] flex-col gap-5 px-7 pt-6 pb-10">
+        <header className="flex flex-wrap items-center gap-x-5 gap-y-3">
+          <div className="flex flex-1 basis-72 flex-col gap-1">
+            <span className={`text-xs tracking-[0.2em] ${linked ? 'text-cyan' : 'text-coral'}`}>
+              {current.name.toUpperCase()} · {linked ? 'LIVE' : 'RECONNECTING'}
+            </span>
+            <h1 className="m-0 text-3xl font-bold tracking-[0.04em]">{repo ? repo.name : 'No repository yet'}</h1>
+          </div>
+          {repo && (
+            <div className="flex flex-wrap items-center gap-2">
+              <Pill tone={repo.runnerPid ? 'mint' : 'plain'}>
+                <Dot tone={repo.runnerPid ? 'mint' : 'off'} pulse={Boolean(repo.runnerPid)} />
+                {repo.runnerPid ? 'Runner online' : 'Runner stopped'}
+              </Pill>
+              <Pill>{state.settings.useApiKey ? 'API key' : 'Subscription'}</Pill>
+              {alerts === 'default' && (
+                <Button tone="amber" onClick={() => Notification.requestPermission().then(setAlerts)}>
+                  Turn on desktop alerts
+                </Button>
+              )}
+              {alerts === 'denied' && <Pill tone="coral">Desktop alerts blocked: allow notifications for this site</Pill>}
+              {alerts === 'granted' && <Pill tone="mint">Desktop alerts on</Pill>}
+              {repo.runnerPid ? (
+                <ConfirmButton tone="coral" shape="right" confirm="Press again to stop" onConfirm={() => runner('stop')}>
+                  Stop runner
+                </ConfirmButton>
+              ) : (
+                <Button tone="mint" shape="right" disabled={!repo.configFound} onClick={() => runner('start')}>
+                  Start runner
+                </Button>
+              )}
+            </div>
+          )}
+        </header>
+
+        {!state && <p className="text-dim">Connecting to the local server…</p>}
+        {state && repo && !repo.configFound && (
+          <p className="m-0 rounded-md border border-amber px-4 py-3 text-sm text-amber">
+            This repo has no agent-pipeline.config.mjs, so a runner cannot start. Run `agent-pipeline init` in it.
+          </p>
+        )}
+        {state && repo?.error && (
+          <p className="m-0 rounded-md border border-coral px-4 py-3 text-sm text-coral">GitHub could not be read: {repo.error}</p>
+        )}
+
+        {state && (
+          <AnimatePresence mode="wait">
+            <motion.div
+              key={`${current.id}-${repo?.name}`}
+              initial={{ opacity: 0, y: 8 }}
+              animate={{ opacity: 1, y: 0 }}
+              exit={{ opacity: 0 }}
+              transition={{ duration: 0.18 }}
+              className="flex min-w-0 flex-col gap-5"
+            >
+              <View state={state} repo={repo} fail={fail} toast={toast} />
+            </motion.div>
+          </AnimatePresence>
+        )}
+      </main>
+
+      <div aria-live="polite" className="pointer-events-none fixed right-5 bottom-5 z-50 flex w-[min(380px,calc(100vw-40px))] flex-col gap-2">
+        <AnimatePresence>
+          {toasts.map((t) => (
+            <motion.div
+              key={t.id}
+              layout
+              initial={{ opacity: 0, x: 40 }}
+              animate={{ opacity: 1, x: 0 }}
+              exit={{ opacity: 0, x: 40 }}
+              className={`pointer-events-auto rounded-[14px_4px_14px_4px] border-l-4 bg-raised px-4 py-3 shadow-[0_8px_30px_rgba(0,0,0,0.5)] ${TOAST_EDGE[t.tone] || 'border-cyan'}`}
+            >
+              <div className="text-sm font-bold tracking-[0.08em] uppercase">{t.title}</div>
+              {t.text && <div className="mt-1 text-sm break-words text-dim">{t.text}</div>}
+            </motion.div>
+          ))}
+        </AnimatePresence>
+      </div>
+    </div>
+  )
+}

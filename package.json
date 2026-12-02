@@ -8,7 +8,8 @@
     "agent-pipeline": "bin/agent-pipeline.mjs"
   },
   "scripts": {
-    "ui": "node bin/agent-pipeline.mjs ui"
+    "ui": "node bin/agent-pipeline.mjs ui",
+    "build:ui": "npm --prefix web install --no-audit --no-fund && npm --prefix web run build"
   },
   "engines": {
     "node": ">=20"
