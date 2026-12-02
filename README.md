@@ -47,6 +47,28 @@ An issue with sub-stories is a feature. Sub-stories are GitHub sub-issues, or a 
 - **The shared work fails, or the batch cannot be split:** the stories are built one after another instead.
 - **To unblock a story:** read the comment on the issue, edit the story or add a comment with the answer (the agents read your comments), then press "Try again" in the UI or put `agent:ready` back on.
 
+### Proposals and memory
+
+- **Proposals:** stories the agents think are worth doing. A reviewer notes things beyond the story it checks (a bug next door, a dead control, missing tests), and a read-only scout looks over the repo when the queue is empty: every `scoutEveryHours` (24 by default, 0 for only when you ask), within `scoutBudgetUsd` ($5). "Look for proposals now" starts it at once, in its own process, even while a batch runs or the runner is stopped (`agent-pipeline scout` does the same). Each proposal has a why, acceptance criteria and files. **Approve** makes it a GitHub issue in your name that the pipeline can run; **Approve and queue** also labels it `agent:ready`; **Dismiss** means it is never proposed again. Nothing reaches GitHub without your approval.
+- **Memory:** when a story needs a fix round, the implementer writes down what it wishes it had known (how the tests start the server, a field named differently in the API). Those lessons, and any you add on the Memory page, go into the instructions of later agents whose story they bear on; yours go to every agent. The Memory page also searches every past run's plans and reviews.
+- Both are kept per repo in `~/.agent-pipeline/runs/<repo>/proposals.json` and `memory.json`.
+
+### Skills
+
+Skills are instructions agents follow, in Claude Code's `SKILL.md` format, so they also work when you run `claude` yourself.
+
+- **Where they live:** shared skills in `~/.agent-pipeline/skills/<name>/`, for every repo (or the repos you tick). A repo's own skills are in `.claude/skills/<name>/`, read from your main checkout. Saving one opens a pull request; it is used once that is merged and your checkout is up to date.
+- **Builder:** describe what you want, or pick a past run to learn from, and a read-only agent drafts the skill from the repo's code (within $5). Edit it, **Try it** on the repo, an issue or a pull request, then save it. "Improve with an agent" redrafts an existing one.
+- **Running:** press Run on any skill, or `agent-pipeline skill --id shared:<name>`. Each run is its own process with its own cap. A read-only skill reports a summary, findings and a verdict; a skill that changes code works in its own worktree, and its change goes through your checks and the review agent before it becomes a pull request.
+- **Triggers**, set per skill under "Triggers & results":
+  - every N hours, and the `skill:<name>` label on one of your issues or pull requests (both while the runner runs)
+  - pipeline events: a pull request opened or merged, a story blocked, and after a story's checks pass
+  - stage add-ons: its instructions go into the plan, implement or review agent
+  - only for stories that touch certain paths (globs)
+- **Gates:** a skill run after a story's checks can be *advisory* (it says what it would have blocked) or *block* (a fail sends the story back to its implementer, as a fix round). Off by default.
+- **Results** go under Runs with a notification, and, if you ask, become proposals, memory, or a comment on the issue or pull request.
+- **Limits:** skills started by a trigger share `skillDailyUsd` a day ($20). Runs you start are only held by their own cap. Skills only run on your own issues and pull requests, and settings are kept in `~/.agent-pipeline/skill-settings.json`, where agents cannot change them.
+
 ### Running stories at the same time
 
 Several worktrees run your setup steps and checks at once. If the checks use a database or a port, give each worktree its own: `worktreeEnv`, `checks[].env` and `checks[].run` can be functions that receive the `worktree` path.
@@ -71,7 +93,18 @@ agent-pipeline status             repos, runners and today's usage
 
 Without `npm link`, use `node C:\Projects\agent-pipeline\bin\agent-pipeline.mjs` in place of `agent-pipeline`.
 
-In the UI you queue stories, start and stop the runner for each repo, watch the current story's stages, read past runs (plans, reviews, check logs), and change the limits.
+In the UI you queue stories, start and stop the runner for each repo, watch each story move through its stages, see usage graphs, read past runs (plans, reviews, check logs), chat with an agent, and change the limits. It updates live and can show system notifications when a batch merges, a story is blocked or the runner stops.
+
+The UI is a React app in `web/`. Build it once with `npm run build:ui`; until it is built, and always at `/classic`, the server shows the older single-file page.
+
+### Chat
+
+The Agents screen is a chat with an agent in one of your repos. Each message is one headless agent run that continues the same conversation, billed like the pipeline's agents and capped by the per-stage limit.
+
+- **Plan:** read-only, in your main checkout. For questions and plans.
+- **Code:** the agent may edit files, but only in a worktree of its own (`chat-<id>` beside the story worktrees, branch `chat/<id>`). It cannot commit or push. Deleting the chat removes the worktree and branch.
+
+Chats are kept in `~/.agent-pipeline/command.db` (SQLite, built into Node 22.5 and later; the rest of the tool still runs on Node 20).
 
 ## A story the pipeline will run
 
@@ -107,6 +140,41 @@ A runner refuses to start on a repo with no checks.
 - **One at a time.** However many agents are working, only one story's checks run at once, so checks can share a port or a test database.
 - **Again, if you say so.** A check with `retries` is rerun when it fails. Only a failure that repeats goes to an agent.
 
+### Previews: try a pull request before you merge it
+
+List the repo's apps in its config, and each pull request on the Bridge gets a **Try it** button:
+
+```js
+apps: [{
+  name: 'Web',
+  run: 'npx next dev -p {port} -H {host}',  // {port}, {host}, {url} are filled in; PORT and HOST are set too
+  ready: 'Ready in',                         // log text meaning "up"; without it, when the port answers
+  prepare: ['npm run seed'],                 // once per fresh preview, after setup
+  env: { NEXTAUTH_URL: '{url}' },            // point the app at itself, not at your dev server
+  phone: true                                // also listen on your Wi-Fi; the UI shows a QR code
+}]
+```
+
+- **Where it runs:** in a worktree of its own (`preview-pr-<n>`), with the env file, `worktreeEnv` and `setup` agents get, so a scratch database is fresh for each commit. **Run main** does the same for the base branch as it is on GitHub, to compare beside a pull request. Your checkout, your dev server and your data are never used.
+- **Ports:** from 4400 up. At most 3 previews run at once.
+- **Phones:** `phone: true` shows a QR code for `http://<this computer>:<port>`; anyone on that Wi-Fi can reach it while it runs, and Windows Firewall may ask once. `kind: 'expo'` runs `npx expo start` and shows the `exp://` code for Expo Go.
+- **When they end:** a preview stops after 2 hours unused (it keeps its worktree, so starting it again is quick). When its pull request is merged or closed it is deleted with its worktree and database. Only your own pull requests can be previewed.
+- **Clean up** (Apps panel) lists what it would remove (previews, leftover preview worktrees, and scratch databases no worktree uses any more), and removes them when you confirm. Dropping databases needs `scratchDatabases: { of(env), list(ctx), drop(ctx, name) }` in the config. For Postgres with Prisma, for example:
+
+  ```js
+  scratchDatabases: {
+    // Which scratch database an env file points at (null for anything else, such as your dev database).
+    of: (env) => /^myapp_agent_\w+$/.test(new URL(env.DATABASE_URL).pathname.slice(1)) ? new URL(env.DATABASE_URL).pathname.slice(1) : null,
+    // All scratch databases on the server, e.g. SELECT datname FROM pg_database WHERE datname LIKE 'myapp\_agent\_%'.
+    list: ({ env, repoDir }) => listDatabases(env, repoDir),
+    // DROP DATABASE IF EXISTS "<name>" WITH (FORCE). Check the name before dropping it.
+    drop: ({ env, repoDir }, name) => dropDatabase(env, repoDir, name)
+  }
+  ```
+
+  `listDatabases` and `dropDatabase` are yours to write in the config, for instance by running a short `node -e` script that uses the repo's own Prisma client. Clean up never drops a database that any worktree's env file still points at.
+- Previews run as `agent-pipeline preview --repo <dir> [--pr <n>]`, records in `~/.agent-pipeline/previews/`.
+
 ## Stopped stories continue where they left off
 
 A story that is stopped part-way (a cap, the fix rounds running out, the usage limit) keeps its unfinished changes on a local branch `agent-wip/story-<n>`, with its plan. The next try puts them into a fresh worktree and an agent continues from them, so the plan and the first implementation are not paid for twice. If the code has moved on and the changes no longer apply, the story starts over.
@@ -118,12 +186,14 @@ Set in the UI, shared by all repos, and kept in `~/.agent-pipeline/settings.json
 | Limit | Default | When it is reached |
 |---|---|---|
 | Agents running at once | 3 | Further agents wait for a free place. Counted across all repos |
-| Per agent stage | $15 | That agent is cut off and the story is blocked |
-| Per story | $50 | The story is blocked. The batch plan and shared work count as one story |
+| Per agent stage | $15 | That agent is cut off and the story waits, keeping its work. Raise the cap and it carries on where it stopped |
+| Per story | $50 | The same: the story waits for a higher cap. The batch plan and shared work count as one story |
 | Per day, API key only | $50 | The runner stops; queued stories stay queued |
 | Stories started per day, API key only | 3 | The runner stops |
 | Blocked stories in a row | 2 | The runner stops |
-| Your plan's usage limit | n/a | Unstarted and unfinished stories go back in the queue and finished ones get their pull request. On a subscription the runner then waits and tries again every 15 minutes; with an API key it stops |
+| Your plan's usage limit | n/a | Unstarted and unfinished stories go back in the queue and finished ones get their pull request. On a subscription the runner then waits and tries again every 15 minutes, or at once when you choose another model; with an API key it stops |
+
+A story waiting for a higher cap holds no agent, so the rest of the batch carries on, but the batch's pull request waits for it. The Bridge shows it with the two caps to raise, and a "Give up on it" button that blocks the story instead.
 
 Amounts are the CLI's estimate of usage at API prices. By default the agents run on your Claude subscription login: the runner removes `ANTHROPIC_API_KEY` from their environment, because the CLI would otherwise prefer the key. On a subscription nothing is charged, so the two daily caps do not apply and the plan's own usage limit is the stop.
 

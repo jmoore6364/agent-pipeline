@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 import { existsSync, writeFileSync } from 'node:fs'
 import path from 'node:path'
-import { CONFIG_NAME, HOME, addRepo, dailyStop, repos, runnerPid, settings, spentToday } from '../src/core.mjs'
+import { CONFIG_NAME, HOME, addRepo, dailyStop, repos, runnerPid, settings, spentToday, starterConfig } from '../src/core.mjs'
 
 const HELP = `agent-pipeline: label a GitHub story and agents take it from issue to pull request.
 
@@ -11,6 +11,12 @@ const HELP = `agent-pipeline: label a GitHub story and agents take it from issue
         --once                                  process what is labelled now, then exit
         --issue <n>                             run one story, labelled or not
         --dry-run                               show what would be picked up
+  agent-pipeline scout [--repo <dir>]           look over the repo for proposals now
+  agent-pipeline skill --id <skill> [--repo <dir>] [--input <text>]
+                                                run a skill now (ids: shared:<name> or owner/repo:<name>)
+  agent-pipeline preview [--repo <dir>] [--pr <n>]
+                                                run the repo's apps from a pull request
+                                                (or from the checkout) until stopped
   agent-pipeline status                         repos, runners and today's usage
 
 --repo defaults to the current directory. State lives in ${HOME}.`
@@ -21,57 +27,6 @@ const flag = (name) => args.includes(name)
 const option = (name) => (args.includes(name) ? args[args.indexOf(name) + 1] : undefined)
 const repoDir = path.resolve(option('--repo') || '.')
 
-const STARTER = `// Tells the agent pipeline how to work on this repository.
-// It is read from your main checkout, never from an agent's worktree, so agents
-// cannot change the checks they are held to.
-
-export default {
-  // Where story worktrees go. Default: ../<repo>-agents
-  // worktreeRoot: '../my-repo-agents',
-
-  // An untracked env file to copy into each worktree, and values to change in
-  // the copy so agents never touch your own data. \`env\` is the parsed file.
-  // envFile: '.env',
-  // worktreeEnv: ({ env }) => ({ DATABASE_URL: env.DATABASE_URL.replace(/\\/[^/]+$/, '/scratch_db') }),
-
-  // Run once in a fresh worktree before any agent starts.
-  setup: ['npm ci --no-audit --no-fund'],
-
-  // The gates. A story only becomes a pull request when all of them pass.
-  // Every check is first run on the base branch. If one fails there, the runner
-  // stops before any agent starts, unless the check has skipIfFailingOnBase.
-  // Checks run one at a time, so they can share a port or a test database.
-  //   skipIfFailingOnBase  skip the check if it already fails before the change
-  //   retries              run a failing check again this many times before an
-  //                        agent is asked to fix it (for suites that can be flaky)
-  //   needs                skip the check if the named one failed
-  //   noNewFindings        the command prints JSON; any object with a "key" is a
-  //                        finding, and the check fails if the change adds one
-  //   env                  extra environment, an object or ({ env, repoDir, worktree }) => object
-  //   run                  a string, or ({ env, repoDir, worktree }) => string
-  checks: [
-    { name: 'Lint', run: 'npm run lint', skipIfFailingOnBase: true },
-    { name: 'Build', run: 'npm run build' },
-    { name: 'Tests', run: 'npm test', needs: 'Build', retries: 1 }
-  ],
-
-  // Shell commands the implementing agent may run. Everything else is denied.
-  agentCommands: ['npm run lint*'],
-
-  // House rules added to every agent's instructions.
-  rules: [],
-
-  // How pull requests are merged, by the UI's Merge button or by autoMerge:
-  // 'squash' (default), 'merge' or 'rebase'.
-  // mergeMethod: 'squash',
-
-  // true: when every story of a batch passes, the pipeline waits for GitHub's
-  // checks and merges the pull request itself, then carries on with the queue.
-  // Nothing but the checks above and the review agent then stands between an
-  // agent and your base branch. Leave it off to merge every pull request yourself.
-  autoMerge: false
-}
-`
 
 try {
   if (command === 'ui') {
@@ -81,13 +36,55 @@ try {
     const { runRepo } = await import('../src/pipeline.mjs')
     await runRepo(repoDir, { once: flag('--once'), issue: option('--issue'), dryRun: flag('--dry-run') })
     process.exit(0)
+  } else if (command === 'scout') {
+    const { scoutRepo } = await import('../src/pipeline.mjs')
+    await scoutRepo(repoDir)
+    process.exit(0)
+  } else if (command === 'skill') {
+    const { runSkill } = await import('../src/pipeline.mjs')
+    const raw = option('--input')
+    let input = {}
+    if (raw) {
+      // The UI and the runner pass JSON in base64; a person types plain words.
+      try {
+        input = JSON.parse(Buffer.from(raw, 'base64').toString('utf8'))
+      } catch {
+        input = { text: raw }
+      }
+      if (typeof input !== 'object' || !input) input = { text: raw }
+    }
+    await runSkill(repoDir, { id: option('--id'), trigger: option('--trigger') || 'manual', input })
+    process.exit(0)
+  } else if (command === 'preview') {
+    const { runPreview } = await import('../src/pipeline.mjs')
+    const pr = option('--pr') ? Number(option('--pr')) : null
+    try {
+      await runPreview(repoDir, { pr })
+    } catch (error) {
+      // It failed before it could keep its own record (an unregistered repo, say).
+      const { previewId, updatePreview } = await import('../src/apps.mjs')
+      const { addRepo: register } = await import('../src/core.mjs')
+      updatePreview(previewId(register(repoDir).name, pr), { status: 'failed', stage: '', pid: null, error: error.message.slice(0, 4000) })
+      throw error
+    }
+    process.exit(0)
+  } else if (command === 'skill-draft') {
+    const core = await import('../src/core.mjs')
+    const { buildDraft } = await import('../src/skills.mjs')
+    await buildDraft(option('--id'), { ...core, repoList: core.repos() })
+    process.exit(0)
   } else if (command === 'init') {
     const repo = addRepo(repoDir)
     const file = path.join(repo.path, CONFIG_NAME)
     if (existsSync(file)) console.log(`${file} already exists; left as it is.`)
     else {
-      writeFileSync(file, STARTER)
-      console.log(`Wrote ${file}. Edit the setup and checks to match this repo.`)
+      const starter = starterConfig(repo.path)
+      writeFileSync(file, starter.text)
+      console.log(
+        starter.kind
+          ? `Wrote ${file} for a ${starter.kind} repo. Check that its setup and checks pass on your base branch.`
+          : `Wrote ${file}. No language was recognised, so add the checks yourself.`
+      )
     }
     console.log(`Registered ${repo.name}.`)
   } else if (command === 'status') {
