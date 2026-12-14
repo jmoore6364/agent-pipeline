@@ -1,12 +1,13 @@
 import { motion } from 'motion/react'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { get, post } from '../api.js'
-import { chatBus } from '../lib.js'
+import { chatBus, takeWantedChat } from '../lib.js'
+import { PreviewCard, previewId } from './Previews.jsx'
 import { Button, ConfirmButton, Dot, Empty, Panel, usd } from '../ui.jsx'
 
 const MODE_INFO = {
   plan: 'Read-only. The agent reads the code in your checkout and answers or plans. It cannot change anything.',
-  code: 'The agent may edit files, in a worktree and branch of its own (chat/<id>), never in your checkout. It cannot commit or push.'
+  code: 'The agent edits files in a worktree and branch of its own (chat/<id>), never in your checkout. It can install packages, run the checks and run the app from its worktree. Open PR turns its changes into a pull request.'
 }
 
 /** Agent prose with code fences and inline code; everything else is shown as written. */
@@ -50,12 +51,21 @@ function Tools({ tools }) {
   )
 }
 
-function Message({ message }) {
+function Message({ message, onResend }) {
   if (message.role === 'user') {
     return <div className="max-w-[85%] self-end rounded-[14px_14px_2px_14px] bg-[#15304a] px-3.5 py-2.5 text-[15px] leading-snug whitespace-pre-wrap">{message.text}</div>
   }
   if (message.role === 'note') {
-    return <div className="self-start rounded border border-coral px-3 py-2 text-sm text-coral">{message.text}</div>
+    return (
+      <div className="flex flex-wrap items-center gap-3 self-start rounded border border-coral px-3 py-2 text-sm text-coral">
+        <span>{message.text}</span>
+        {onResend && (
+          <Button tone="violet" onClick={onResend}>
+            Resend
+          </Button>
+        )}
+      </div>
+    )
   }
   return (
     <div className="flex max-w-[94%] flex-col gap-2 self-start rounded-[14px_14px_14px_2px] border border-line bg-raised px-3.5 py-3 text-[15px] leading-normal">
@@ -72,9 +82,68 @@ function Message({ message }) {
   )
 }
 
-export default function Agents({ state, repo, fail }) {
+/** A code chat's own app (run from its worktree) and its pull request. */
+function ChatWork({ state, session, busy, fail, toast }) {
+  const [pr, setPr] = useState(undefined) // undefined while looking, null when there is none
+  const [opening, setOpening] = useState(false)
+  const repoEntry = state.repos.find((r) => r.name === session.repo)
+  const hasApps = repoEntry?.apps?.length > 0
+  const preview = (state.previews || []).find((p) => p.id === previewId(session.repo, null, session.id))
+
+  useEffect(() => {
+    let stop = false
+    setPr(undefined)
+    get('chat/pr', { session: session.id }).then((r) => !stop && setPr(r.pr), () => !stop && setPr(null))
+    return () => {
+      stop = true
+    }
+  }, [session.id])
+
+  const runApp = () =>
+    post('previews', { action: 'launch', repo: session.repo, chat: session.id })
+      .then(() => toast({ tone: 'cyan', title: 'Starting the app', text: 'From this chat’s worktree. It installs what it needs first.' }))
+      .catch(fail)
+
+  const openPr = () => {
+    setOpening(true)
+    post('chat/pr', { session: session.id })
+      .then((r) => {
+        setPr({ number: r.number, url: r.url })
+        toast({ tone: 'mint', title: r.updated ? `Pushed to #${r.number}` : `Opened #${r.number}`, text: r.url })
+      }, fail)
+      .finally(() => setOpening(false))
+  }
+
+  return (
+    <div className="flex flex-col gap-2.5">
+      {preview ? (
+        <PreviewCard preview={preview} repo={{ name: session.repo }} fail={fail} toast={toast} />
+      ) : null}
+      <div className="flex flex-wrap items-center gap-2.5">
+        {hasApps && !preview && (
+          <Button tone="violet" onClick={runApp} disabled={busy}>
+            Run the app
+          </Button>
+        )}
+        <Button tone="mint" onClick={openPr} disabled={busy || opening}>
+          {opening ? 'Pushing…' : pr ? `Push changes to #${pr.number}` : 'Open PR'}
+        </Button>
+        {pr && (
+          <a href={pr.url} target="_blank" rel="noreferrer" className="text-sm font-semibold text-cyan">
+            #{pr.number} on GitHub
+          </a>
+        )}
+        <span className="flex-1 text-xs text-dim">
+          {pr ? 'Push changes adds what the agent has done since.' : 'Open PR commits what the agent changed and opens a pull request into the base branch.'}
+        </span>
+      </div>
+    </div>
+  )
+}
+
+export default function Agents({ state, repo, fail, toast }) {
   const [sessions, setSessions] = useState([])
-  const [active, setActive] = useState(null) // session id, or null for a new chat
+  const [active, setActive] = useState(() => takeWantedChat()) // session id, or null for a new chat
   const [messages, setMessages] = useState([])
   const [live, setLive] = useState(null) // { text, tools } while the agent is answering
   const [mode, setMode] = useState('plan')
@@ -91,7 +160,7 @@ export default function Agents({ state, repo, fail }) {
         if (activeRef.current !== id) return
         setMessages(data.messages)
         if (data.session) setMode(data.session.mode)
-        setLive(data.running ? { text: '', tools: [] } : null)
+        setLive(data.running ? data.live || { text: '', tools: [] } : null)
       }, fail),
     [fail]
   )
@@ -115,8 +184,19 @@ export default function Agents({ state, repo, fail }) {
       else if (detail.type === 'tool') setLive((l) => ({ text: l?.text || '', tools: [...(l?.tools || []), detail.tool] }))
       else loadMessages(detail.session)
     }
+    // Fix with an agent, pressed while this view is open.
+    const onOpen = ({ detail }) => {
+      takeWantedChat()
+      loadSessions()
+      activeRef.current = detail
+      setActive(detail)
+    }
     chatBus.addEventListener('chat', onChat)
-    return () => chatBus.removeEventListener('chat', onChat)
+    chatBus.addEventListener('open', onOpen)
+    return () => {
+      chatBus.removeEventListener('chat', onChat)
+      chatBus.removeEventListener('open', onOpen)
+    }
   }, [loadMessages, loadSessions])
 
   useEffect(() => {
@@ -126,14 +206,25 @@ export default function Agents({ state, repo, fail }) {
   const session = sessions.find((s) => s.id === active)
   const chatRepo = session?.repo || repo?.name
 
-  const send = async (event) => {
+  const send = (event) => {
     event.preventDefault()
-    const text = draft.trim()
+    return sendText(draft.trim(), mode)
+  }
+
+  // An interrupted message can be sent again as it was.
+  const resendable = (() => {
+    const last = messages[messages.length - 1]
+    if (live || last?.role !== 'note' || !/^Interrupted:/.test(last.text)) return null
+    const asked = [...messages].reverse().find((m) => m.role === 'user')
+    return asked ? () => sendText(asked.text, asked.mode || mode) : null
+  })()
+
+  const sendText = async (text, mode) => {
     if (!text || sending || live) return
     setSending(true)
     try {
       const { session: id } = await post('chat/send', { session: active, repo: chatRepo, mode, text })
-      setDraft('')
+      if (text === draft.trim()) setDraft('')
       activeRef.current = id
       setActive(id)
       setMessages((list) => [...list, { id: `pending-${Date.now()}`, role: 'user', text }])
@@ -144,6 +235,20 @@ export default function Agents({ state, repo, fail }) {
     }
     setSending(false)
   }
+
+  const openTerminal = () =>
+    post('chat/terminal', { session: active }).then(() => {
+      toast({ tone: 'violet', title: 'Opened in Claude Code', text: 'A terminal window has the conversation. Ask it there for an artifact.' })
+      loadSessions()
+    }, fail)
+
+  // While the chat is open in a terminal, notice when that window closes.
+  const openElsewhere = Boolean(session?.terminal)
+  useEffect(() => {
+    if (!openElsewhere) return
+    const timer = setInterval(loadSessions, 5000)
+    return () => clearInterval(timer)
+  }, [openElsewhere, loadSessions])
 
   const remove = () =>
     post('chat/delete', { session: active }).then(() => {
@@ -203,13 +308,29 @@ export default function Agents({ state, repo, fail }) {
             ))}
           </div>
           {session && !live && (
-            <ConfirmButton className="ml-auto" confirm="Press again to delete" onConfirm={remove}>
-              Delete chat
-            </ConfirmButton>
+            <span className="ml-auto flex flex-wrap gap-2">
+              {session.claude_session && !session.terminal && (
+                <Button tone="violet" onClick={openTerminal} title="Opens this conversation in an interactive Claude Code, where it can make artifacts">
+                  Continue in Claude Code
+                </Button>
+              )}
+              {!session.terminal && (
+                <ConfirmButton confirm="Press again to delete" onConfirm={remove}>
+                  Delete chat
+                </ConfirmButton>
+              )}
+            </span>
           )}
         </div>
+        {session?.terminal && (
+          <p className="m-0 rounded border border-violet px-3 py-2 text-sm">
+            This chat is open in a Claude Code terminal window, where it can make artifacts. Close that window to carry on here: the agent remembers what was said
+            there, though it is not shown in this chat.
+          </p>
+        )}
         <p className="m-0 text-sm text-dim">{MODE_INFO[mode]}</p>
         {session?.worktree && <p className="m-0 font-mono text-xs break-all text-dim">Worktree: {session.worktree}</p>}
+        {session?.worktree && <ChatWork state={state} session={session} busy={Boolean(live)} fail={fail} toast={toast} />}
 
         <div className="flex max-h-[60vh] min-h-64 flex-col gap-3 overflow-y-auto pr-1">
           {messages.length === 0 && !live && (
@@ -219,7 +340,7 @@ export default function Agents({ state, repo, fail }) {
             </Empty>
           )}
           {messages.map((message) => (
-            <Message key={message.id} message={message} />
+            <Message key={message.id} message={message} onResend={message === messages[messages.length - 1] ? resendable : null} />
           ))}
           {live && (
             <motion.div initial={{ opacity: 0 }} animate={{ opacity: 1 }} className="flex max-w-[94%] flex-col gap-2 self-start rounded-[14px_14px_14px_2px] border border-amber bg-raised px-3.5 py-3 text-[15px] leading-normal">
@@ -256,7 +377,7 @@ export default function Agents({ state, repo, fail }) {
               Stop
             </Button>
           ) : (
-            <Button type="submit" tone="cyan" shape="right" disabled={sending || !draft.trim()}>
+            <Button type="submit" tone="cyan" shape="right" disabled={sending || !draft.trim() || openElsewhere}>
               Send
             </Button>
           )}

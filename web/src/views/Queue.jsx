@@ -2,20 +2,21 @@ import { useState } from 'react'
 import { post } from '../api.js'
 import { Button, Empty, Panel, Pill, inputClass } from '../ui.jsx'
 
-const STATE_TONE = { ready: 'violet', running: 'amber', review: 'cyan', blocked: 'coral' }
-const STATE_NAME = { ready: 'Queued', running: 'Running', review: 'In review', blocked: 'Blocked' }
+const STATE_TONE = { ready: 'violet', running: 'amber', review: 'cyan', blocked: 'coral', done: 'mint' }
+const STATE_NAME = { ready: 'Queued', running: 'Running', review: 'In review', blocked: 'Blocked', done: 'Already done' }
 const FILTERS = [
   { id: 'all', name: 'All' },
   { id: 'ready', name: 'Queued' },
   { id: 'running', name: 'Running' },
   { id: 'blocked', name: 'Blocked' },
+  { id: 'done', name: 'Already done' },
   { id: 'idle', name: 'Not queued' }
 ]
 
 /** Why a story cannot be queued, or '' if it can. */
 function refusal(issue) {
   if (!issue.mine) return 'Opened by someone else'
-  if (!issue.criteria && !issue.subStories) return 'No acceptance criteria'
+  if (!issue.criteria && !issue.subStories) return 'No acceptance criteria and not a bug'
   return ''
 }
 
@@ -38,6 +39,20 @@ export default function Queue({ repo, fail }) {
     setBusy((set) => new Set(set).add(issue.number))
     try {
       await post('queue', { repo: repo.name, issue: issue.number, queued })
+    } catch (error) {
+      fail(error)
+    }
+    setBusy((set) => {
+      const next = new Set(set)
+      next.delete(issue.number)
+      return next
+    })
+  }
+
+  const close = async (issue) => {
+    setBusy((set) => new Set(set).add(issue.number))
+    try {
+      await post('issue/close', { repo: repo.name, issue: issue.number })
     } catch (error) {
       fail(error)
     }
@@ -94,6 +109,16 @@ export default function Queue({ repo, fail }) {
                 <Button disabled={waiting} onClick={() => queue(issue, false)}>
                   Remove
                 </Button>
+              )}
+              {issue.state === 'done' && (
+                <div className="flex gap-0">
+                  <Button tone="mint" shape="left" disabled={waiting} onClick={() => close(issue)}>
+                    Close as done
+                  </Button>
+                  <Button tone="ghost" shape="right" disabled={waiting} onClick={() => queue(issue, true)}>
+                    Try again
+                  </Button>
+                </div>
               )}
               {issue.state === 'blocked' && (
                 <Button tone="violet" disabled={waiting} onClick={() => queue(issue, true)}>

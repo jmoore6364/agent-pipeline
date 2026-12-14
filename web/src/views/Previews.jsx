@@ -4,12 +4,34 @@
 import QRCode from 'qrcode'
 import { useEffect, useRef, useState } from 'react'
 import { get, post } from '../api.js'
+import { openChat } from '../lib.js'
 import { Button, ConfirmButton, Dot, Empty, Panel, Pill } from '../ui.jsx'
 
 /** The same id the server gives a preview. */
-export const previewId = (repoName, pr) => `${repoName.replace(/[^A-Za-z0-9]+/g, '_')}--${pr ? `pr-${pr}` : 'main'}`
+export const previewId = (repoName, pr, chat) =>
+  `${repoName.replace(/[^A-Za-z0-9]+/g, '_')}--${chat ? `chat-${chat}` : pr ? `pr-${pr}` : 'main'}`
 
-const live = (p) => p && (p.status === 'running' || p.status === 'starting')
+export const live = (p) => p && (p.status === 'running' || p.status === 'starting')
+
+/** "Fix with an agent": a code chat about this preview's app, with its log. A chat's own app goes back to its chat. */
+function FixButton({ preview: p, app, fail, toast, shape }) {
+  const [busy, setBusy] = useState(false)
+  if (p.source === 'pr') return null
+  const go = () => {
+    setBusy(true)
+    post('previews', { action: 'fix', id: p.id, app })
+      .then(({ session }) => {
+        toast({ tone: 'cyan', title: 'An agent is on it', text: 'It fixes the app in a worktree of its own, runs it, and keeps going until the pages load.' })
+        openChat(session)
+      }, fail)
+      .finally(() => setBusy(false))
+  }
+  return (
+    <Button tone="amber" shape={shape} onClick={go} disabled={busy}>
+      {busy ? 'Starting…' : 'Fix with an agent'}
+    </Button>
+  )
+}
 
 function QR({ text }) {
   const [src, setSrc] = useState('')
@@ -53,23 +75,82 @@ function statusOf(p) {
   return { tone: 'plain', text: `Stopped${p.reason ? `: ${p.reason}` : ''}` }
 }
 
-function AppRow({ preview: p, app, fail }) {
+/**
+ * A window app's screen, read through QEMU's monitor every two seconds while shown,
+ * and a line to type into it (sent as key presses, then Enter).
+ */
+function Screen({ id, app, fail }) {
+  const [shot, setShot] = useState(null)
+  const [error, setError] = useState('')
+  const [text, setText] = useState('')
+  const [sending, setSending] = useState(false)
+  const [tick, setTick] = useState(0)
+  useEffect(() => {
+    let stop = false
+    const load = () =>
+      get('previews/screen', { id, app })
+        .then((r) => !stop && (setShot(r), setError('')))
+        .catch((e) => !stop && setError(e.message))
+    load()
+    const timer = setInterval(load, 2000)
+    return () => {
+      stop = true
+      clearInterval(timer)
+    }
+  }, [id, app, tick])
+  const send = (event) => {
+    event.preventDefault()
+    setSending(true)
+    post('previews/type', { id, app, text })
+      .then(() => {
+        setText('')
+        setTick((t) => t + 1)
+      }, fail)
+      .finally(() => setSending(false))
+  }
+  return (
+    <div className="flex flex-col gap-2">
+      {shot ? <img src={shot.png} alt={`${app}'s screen`} className="max-w-full self-start rounded border border-line [image-rendering:pixelated]" /> : <Empty>{error || 'Reading the screen…'}</Empty>}
+      {shot && error && <span className="text-xs text-coral">{error}</span>}
+      <form onSubmit={send} className="flex flex-wrap items-center gap-2">
+        <input
+          className="min-h-11 min-w-0 flex-1 basis-60 rounded border border-line bg-ink px-3 font-mono text-sm"
+          placeholder="Type into it, e.g. help"
+          aria-label={`Type into ${app}`}
+          value={text}
+          onChange={(e) => setText(e.target.value)}
+        />
+        <Button tone="cyan" type="submit" disabled={sending}>
+          {sending ? 'Typing…' : text ? 'Type + Enter' : 'Enter'}
+        </Button>
+      </form>
+    </div>
+  )
+}
+
+function AppRow({ preview: p, app, fail, toast }) {
   const [shown, setShown] = useState('')
   const open = () => {
     post('previews', { action: 'open', id: p.id }).catch(fail)
     window.open(app.url, '_blank', 'noopener')
   }
   const up = p.status === 'running' && app.status === 'running'
+  const windowed = app.kind === 'window'
   return (
     <div className="flex flex-col gap-2 border-t border-[#16223a] pt-2.5">
       <div className="flex flex-wrap items-center gap-2.5">
         <Dot tone={up ? 'mint' : app.status === 'starting' ? 'amber' : 'off'} pulse={app.status === 'starting'} />
         <span className="font-semibold">{app.name}</span>
-        <span className="font-mono text-xs text-dim">{app.url}</span>
+        <span className="font-mono text-xs text-dim">{windowed ? 'in a window on this computer' : app.url}</span>
         <span className="flex-1" />
-        {up && (
+        {up && !windowed && (
           <Button tone="cyan" shape="left" onClick={open}>
             Open
+          </Button>
+        )}
+        {up && windowed && app.monitor && (
+          <Button tone="cyan" shape="left" onClick={() => setShown(shown === 'screen' ? '' : 'screen')} aria-expanded={shown === 'screen'}>
+            Screen
           </Button>
         )}
         {up && app.qr && (
@@ -80,6 +161,7 @@ function AppRow({ preview: p, app, fail }) {
         <Button onClick={() => setShown(shown === 'log' ? '' : 'log')} aria-expanded={shown === 'log'}>
           Log
         </Button>
+        <FixButton preview={p} app={app.name} fail={fail} toast={toast} />
       </div>
       {shown === 'qr' && (
         <div className="flex flex-wrap items-center gap-4">
@@ -96,17 +178,19 @@ function AppRow({ preview: p, app, fail }) {
         </div>
       )}
       {shown === 'log' && <LogView id={p.id} app={app.name} />}
+      {shown === 'screen' && up && <Screen id={p.id} app={app.name} fail={fail} />}
     </div>
   )
 }
 
-function PreviewCard({ preview: p, repo, fail, toast }) {
+export function PreviewCard({ preview: p, repo, fail, toast }) {
   const [showPrepare, setShowPrepare] = useState(false)
   const [deleting, setDeleting] = useState(false)
-  const s = deleting ? { tone: 'amber', text: 'Deleting its worktree and database…' } : statusOf(p)
+  const chat = p.source === 'chat'
+  const s = deleting ? { tone: 'amber', text: chat ? 'Stopping…' : 'Deleting its worktree and database…' } : statusOf(p)
   const restart = () =>
-    post('previews', { action: 'launch', repo: repo.name, pr: p.pr || undefined })
-      .then(() => toast({ tone: 'cyan', title: live(p) ? 'Restarting' : 'Starting', text: p.pr ? `#${p.pr}` : p.branch || 'the base branch' }))
+    post('previews', { action: 'launch', repo: repo.name, pr: p.pr || undefined, chat: p.chat || undefined })
+      .then(() => toast({ tone: 'cyan', title: live(p) ? 'Restarting' : 'Starting', text: chat ? `chat ${p.chat}'s app` : p.pr ? `#${p.pr}` : p.branch || 'the base branch' }))
       .catch(fail)
   const stop = () => post('previews', { action: 'stop', id: p.id }).catch(fail)
   const remove = () => {
@@ -119,7 +203,11 @@ function PreviewCard({ preview: p, repo, fail, toast }) {
   return (
     <div className="flex flex-col gap-2.5 rounded-md border border-line bg-raised p-3.5">
       <div className="flex flex-wrap items-center gap-2.5">
-        {p.pr ? (
+        {chat ? (
+          <button type="button" onClick={() => openChat(p.chat)} className="border-0 bg-transparent p-0 text-left text-[15px] font-semibold text-cyan">
+            Chat {p.chat} · {p.title}
+          </button>
+        ) : p.pr ? (
           <a href={p.url || '#'} target="_blank" rel="noreferrer" className="text-[15px] font-semibold text-cyan">
             #{p.pr} {p.title}
           </a>
@@ -141,8 +229,13 @@ function PreviewCard({ preview: p, repo, fail, toast }) {
         </ConfirmButton>
       </div>
       {p.error && <pre className="m-0 max-h-48 overflow-auto rounded bg-[#1d0e0c] p-3 font-mono text-xs whitespace-pre-wrap text-coral">{p.error}</pre>}
+      {p.status === 'failed' && !(p.apps || []).length && (
+        <div>
+          <FixButton preview={p} fail={fail} toast={toast} />
+        </div>
+      )}
       {(p.apps || []).map((app) => (
-        <AppRow key={app.name} preview={p} app={app} fail={fail} />
+        <AppRow key={app.name} preview={p} app={app} fail={fail} toast={toast} />
       ))}
       {p.worktree && (
         <div className="flex flex-wrap items-center gap-3 text-xs text-dim">
@@ -247,7 +340,7 @@ export function AppsPanel({ state, repo, fail, toast }) {
       )}
       <div className="flex flex-wrap items-center gap-3">
         {repo.apps?.length > 0 && (
-          <Button tone="violet" onClick={runMain} disabled={live(previews.find((p) => !p.pr))}>
+          <Button tone="violet" onClick={runMain} disabled={live(previews.find((p) => p.source === 'main'))}>
             Run main
           </Button>
         )}
@@ -264,6 +357,7 @@ export function TryIt({ state, repo, pr, fail, toast }) {
   const p = (state.previews || []).find((x) => x.id === previewId(repo.name, pr))
   if (live(p)) {
     const app = p.apps?.find((a) => a.status === 'running')
+    if (p.status === 'running' && app?.kind === 'window') return <span className="self-center text-sm font-semibold text-mint">Running · in a window, under Apps</span>
     return p.status === 'running' && app ? (
       <a href={app.url} target="_blank" rel="noreferrer" className="self-center text-sm font-semibold text-mint" onClick={() => post('previews', { action: 'open', id: p.id }).catch(() => {})}>
         Running · open

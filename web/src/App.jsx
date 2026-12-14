@@ -1,6 +1,6 @@
 import { AnimatePresence, motion } from 'motion/react'
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { listen, post } from './api.js'
+import { get, listen, post } from './api.js'
 import { attention, chatBus, notable, parseLog } from './lib.js'
 import { Button, ConfirmButton, Dot, Pill } from './ui.jsx'
 import Agents from './views/Agents.jsx'
@@ -40,11 +40,232 @@ function Logo() {
   )
 }
 
-/** Registers a repo from its folder, and writes a starter config into it if it has none. */
-function AddRepo({ fail, onAdded }) {
-  const [open, setOpen] = useState(false)
+const fieldClass = 'min-h-11 box-border w-full rounded border border-edge bg-ink px-2 font-mono text-xs text-text placeholder:text-dim'
+
+/** Registers a repo from a folder on this machine. */
+function FromFolder({ fail, onAdded, onCancel }) {
   const [dir, setDir] = useState('')
   const [busy, setBusy] = useState(false)
+  const add = async (event) => {
+    event.preventDefault()
+    setBusy(true)
+    try {
+      onAdded(await post('repos', { path: dir }))
+    } catch (error) {
+      fail(error)
+      setBusy(false)
+    }
+  }
+  return (
+    <form onSubmit={add} className="flex flex-col gap-2">
+      <label className="flex flex-col gap-1">
+        <span className="text-xs text-dim">Folder of a git repo with a GitHub remote</span>
+        <input autoFocus value={dir} onChange={(e) => setDir(e.target.value)} placeholder="C:\Projects\my-repo" className={fieldClass} />
+      </label>
+      <div className="flex gap-2">
+        <Button tone="mint" type="submit" disabled={busy || !dir.trim()} className="flex-1">
+          {busy ? 'Adding…' : 'Add'}
+        </Button>
+        <Button onClick={onCancel}>Cancel</Button>
+      </div>
+    </form>
+  )
+}
+
+/** `owner/name` from what was typed, or '' when it is not one yet. */
+const specOf = (text) => {
+  const m = text
+    .trim()
+    .replace(/\/+$/, '')
+    .replace(/\.git$/, '')
+    .match(/^(?:https?:\/\/(?:www\.)?github\.com\/|git@github\.com:)?([A-Za-z0-9_.-]+)\/([A-Za-z0-9_.-]+)$/)
+  return m ? `${m[1]}/${m[2]}` : ''
+}
+
+/** Clones one of your GitHub repos (or any owner/name) into a folder, then adds it. */
+function FromGitHub({ fail, onAdded, onCancel, known }) {
+  const [list, setList] = useState(null)
+  const [error, setError] = useState('')
+  const [query, setQuery] = useState('')
+  const [chosen, setChosen] = useState('')
+  const [parent, setParent] = useState('')
+  const [sep, setSep] = useState('\\')
+  const [folder, setFolder] = useState('')
+  const [folderEdited, setFolderEdited] = useState(false)
+  const [busy, setBusy] = useState(false)
+  const [picking, setPicking] = useState(false)
+
+  const load = useCallback((fresh) => {
+    setError('')
+    get('github/repos', fresh ? { fresh: 1 } : undefined)
+      .then((answer) => {
+        setList(answer.repos)
+        setSep(answer.sep)
+        setParent((p) => p || answer.parent)
+      })
+      .catch((e) => setError(e.message))
+  }, [])
+  useEffect(() => load(false), [load])
+
+  // The typed text names a repo when it is owner/name or a URL; otherwise it filters the list.
+  const typed = specOf(query)
+  const repo = chosen || typed
+  const leaf = repo.split('/')[1] || ''
+  const trimmedParent = parent.replace(/[\\/]+$/, '')
+  const target = folderEdited ? folder : leaf && trimmedParent ? `${trimmedParent}${sep}${leaf}` : ''
+  const isKnown = (name) => known.has(name.toLowerCase())
+
+  const words = query.trim().toLowerCase()
+  const shown = (list || [])
+    .filter((r) => !r.isArchived)
+    .filter((r) => !words || typed || `${r.nameWithOwner} ${r.description || ''}`.toLowerCase().includes(words))
+    .slice(0, 50)
+
+  const choose = (name) => {
+    setChosen(name)
+    setFolderEdited(false)
+  }
+
+  const browse = async () => {
+    setPicking(true)
+    try {
+      const answer = await post('pick-folder', { start: trimmedParent })
+      if (answer.path) {
+        setParent(answer.path)
+        setFolderEdited(false)
+      }
+    } catch (e) {
+      fail(e)
+    }
+    setPicking(false)
+  }
+
+  const clone = async (event) => {
+    event.preventDefault()
+    setBusy(true)
+    try {
+      onAdded(await post('repos/clone', { repo, dir: target }))
+    } catch (e) {
+      fail(e)
+      setBusy(false)
+    }
+  }
+
+  return (
+    <form onSubmit={clone} className="flex flex-col gap-2">
+      <label className="flex flex-col gap-1">
+        <span className="text-xs text-dim">Search your repos, or type owner/name or a GitHub URL</span>
+        <input
+          autoFocus
+          value={query}
+          onChange={(e) => {
+            setQuery(e.target.value)
+            setChosen('')
+            setFolderEdited(false)
+          }}
+          placeholder="owner/name"
+          className={fieldClass}
+        />
+      </label>
+
+      {!chosen && (
+        <div className="max-h-56 overflow-y-auto rounded border border-edge">
+          {error ? (
+            <p className="m-0 p-2 text-xs text-coral">
+              {error}{' '}
+              <button type="button" className="text-cyan underline" onClick={() => load(true)}>
+                Try again
+              </button>
+            </p>
+          ) : !list ? (
+            <p className="m-0 p-2 text-xs text-dim">Loading your repos…</p>
+          ) : typed ? (
+            <p className="m-0 p-2 text-xs text-dim">{isKnown(typed) ? `${typed} is already added.` : `Will clone ${typed}.`}</p>
+          ) : !shown.length ? (
+            <p className="m-0 p-2 text-xs text-dim">No repo matches.</p>
+          ) : (
+            shown.map((r) => {
+              const added = isKnown(r.nameWithOwner)
+              return (
+                <button
+                  key={r.nameWithOwner}
+                  type="button"
+                  disabled={added}
+                  onClick={() => choose(r.nameWithOwner)}
+                  title={r.description || ''}
+                  className="flex w-full items-center gap-2 border-0 border-b border-edge bg-transparent px-2 py-1.5 text-left text-xs text-text last:border-b-0 hover:bg-edge/40 disabled:cursor-default disabled:opacity-40"
+                >
+                  <span className="min-w-0 flex-1 truncate font-mono">{r.nameWithOwner}</span>
+                  {added ? <span className="text-dim">added</span> : r.isPrivate ? <Pill tone="violet">private</Pill> : null}
+                </button>
+              )
+            })
+          )}
+        </div>
+      )}
+
+      {chosen && (
+        <div className="flex items-center gap-2 rounded border border-cyan px-2 py-1.5 text-xs">
+          <span className="min-w-0 flex-1 truncate font-mono text-text">{chosen}</span>
+          <button type="button" className="text-cyan underline" onClick={() => choose('')}>
+            Change
+          </button>
+        </div>
+      )}
+
+      {repo && (
+        <>
+          <div className="flex flex-col gap-1">
+            <div className="flex items-baseline justify-between gap-2">
+              <label htmlFor="clone-parent" className="text-xs text-dim">
+                Clone into
+              </label>
+              <button type="button" onClick={browse} disabled={picking} className="border-0 bg-transparent p-0 text-xs text-cyan underline disabled:opacity-50">
+                {picking ? 'Picking…' : 'Browse…'}
+              </button>
+            </div>
+            <input
+              id="clone-parent"
+              value={parent}
+              onChange={(e) => {
+                setParent(e.target.value)
+                setFolderEdited(false)
+              }}
+              className={fieldClass}
+            />
+          </div>
+          <label className="flex flex-col gap-1">
+            <span className="text-xs text-dim">Folder</span>
+            <input
+              value={target}
+              onChange={(e) => {
+                setFolder(e.target.value)
+                setFolderEdited(true)
+              }}
+              className={fieldClass}
+            />
+          </label>
+          {picking && <p className="m-0 text-xs text-dim">The folder picker is open on this computer. It may be behind the browser.</p>}
+        </>
+      )}
+
+      <div className="flex gap-2">
+        <Button tone="mint" type="submit" disabled={busy || !repo || !target.trim() || isKnown(repo)} className="flex-1">
+          {busy ? 'Cloning…' : 'Clone & add'}
+        </Button>
+        <Button onClick={onCancel} disabled={busy}>
+          Cancel
+        </Button>
+      </div>
+      {busy && <p className="m-0 text-xs text-dim">Cloning can take a few minutes for a big repo.</p>}
+    </form>
+  )
+}
+
+/** Adds a repo from a folder on this machine or from GitHub, and writes a starter config into it if it has none. */
+function AddRepo({ fail, onAdded, repos }) {
+  const [open, setOpen] = useState(false)
+  const [tab, setTab] = useState('github')
   if (!open) {
     return (
       <button type="button" onClick={() => setOpen(true)} className="min-h-11 rounded border border-dashed border-edge bg-transparent px-2 text-left text-xs text-cyan hover:border-cyan">
@@ -52,37 +273,38 @@ function AddRepo({ fail, onAdded }) {
       </button>
     )
   }
-  const add = async (event) => {
-    event.preventDefault()
-    setBusy(true)
-    try {
-      onAdded(await post('repos', { path: dir }))
-      setDir('')
-      setOpen(false)
-    } catch (error) {
-      fail(error)
-    }
-    setBusy(false)
+  const close = () => setOpen(false)
+  const added = (repo) => {
+    setOpen(false)
+    onAdded(repo)
   }
+  const known = new Set((repos || []).map((r) => r.name.toLowerCase()))
+  const tabs = [
+    { id: 'github', name: 'From GitHub' },
+    { id: 'folder', name: 'Local folder' }
+  ]
   return (
-    <form onSubmit={add} className="flex flex-col gap-2">
-      <label className="flex flex-col gap-1">
-        <span className="text-xs text-dim">Folder of a git repo with a GitHub remote</span>
-        <input
-          autoFocus
-          value={dir}
-          onChange={(e) => setDir(e.target.value)}
-          placeholder="C:\Projects\my-repo"
-          className="min-h-11 box-border rounded border border-edge bg-ink px-2 font-mono text-xs text-text placeholder:text-dim"
-        />
-      </label>
-      <div className="flex gap-2">
-        <Button tone="mint" type="submit" disabled={busy || !dir.trim()} className="flex-1">
-          {busy ? 'Adding…' : 'Add'}
-        </Button>
-        <Button onClick={() => setOpen(false)}>Cancel</Button>
+    <div className="flex flex-col gap-2">
+      <div className="flex gap-1" role="tablist">
+        {tabs.map((t) => (
+          <button
+            key={t.id}
+            type="button"
+            role="tab"
+            aria-selected={tab === t.id}
+            onClick={() => setTab(t.id)}
+            className={`min-h-9 flex-1 rounded border px-2 text-xs ${tab === t.id ? 'border-cyan bg-transparent text-cyan' : 'border-edge bg-transparent text-dim hover:text-text'}`}
+          >
+            {t.name}
+          </button>
+        ))}
       </div>
-    </form>
+      {tab === 'github' ? (
+        <FromGitHub fail={fail} onAdded={added} onCancel={close} known={known} />
+      ) : (
+        <FromFolder fail={fail} onAdded={added} onCancel={close} />
+      )}
+    </div>
   )
 }
 
@@ -218,11 +440,12 @@ export default function App() {
           ))}
           <AddRepo
             fail={fail}
+            repos={state?.repos}
             onAdded={(added) => {
               setRepoName(added.name)
               toast({
                 tone: 'mint',
-                title: `${added.name} added`,
+                title: `${added.name} ${added.cloned ? `cloned into ${added.path}` : 'added'}`,
                 text: added.wroteConfig
                   ? added.kind
                     ? `Wrote ${added.config} for a ${added.kind} repo. Run its checks on your base branch once, and skip any test that already fails there, before you start the runner.`

@@ -46,6 +46,9 @@ An issue with sub-stories is a feature. Sub-stories are GitHub sub-issues, or a 
 - **A story is blocked:** the rest of the batch carries on and the pull request leaves it out. Stories that build on it are blocked too.
 - **The shared work fails, or the batch cannot be split:** the stories are built one after another instead.
 - **To unblock a story:** read the comment on the issue, edit the story or add a comment with the answer (the agents read your comments), then press "Try again" in the UI or put `agent:ready` back on.
+- **Setup fails on the base branch** (a lockfile out of step, a migration that breaks): no story is blamed. They go back in the queue, the runner stops, and the Bridge shows what failed with **Fix with an agent** (a code chat on the base branch, given the error) and **Start runner**.
+- **A service is down** (a database in Docker): the runner starts the repo's `services` before any setup. One that will not start stops the runner the same way.
+- **The agent finds the story already done** (often a duplicate): it is labelled `agent:done`, not blocked. The queue offers **Close as done** or **Try again**. Proposals are checked against closed issues too, so done work is not proposed again.
 
 ### Proposals and memory
 
@@ -82,7 +85,10 @@ Several worktrees run your setup steps and checks at once. If the checks use a d
 ## Use
 
 ```
-agent-pipeline ui                 open the web UI at http://127.0.0.1:4317
+agent-pipeline ui                 start the web UI in the background and open http://127.0.0.1:4317
+agent-pipeline ui --foreground    run it in this terminal instead (Ctrl+C stops it)
+agent-pipeline ui-stop            stop the background UI
+agent-pipeline autostart on|off   start the background UI when you log in (Windows)
 agent-pipeline init               write a starter config in the current repo and register it
 agent-pipeline run                watch the current repo for queued stories
 agent-pipeline run --issue 76     run one story on its own, labelled or not
@@ -93,9 +99,16 @@ agent-pipeline status             repos, runners and today's usage
 
 Without `npm link`, use `node C:\Projects\agent-pipeline\bin\agent-pipeline.mjs` in place of `agent-pipeline`.
 
-In the UI you queue stories, start and stop the runner for each repo, watch each story move through its stages, see usage graphs, read past runs (plans, reviews, check logs), chat with an agent, and change the limits. It updates live and can show system notifications when a batch merges, a story is blocked or the runner stops.
+In the UI you queue stories, start and stop the runner for each repo, watch each story move through its stages, see usage graphs, read past runs (plans, reviews, check logs), chat with an agent, and change the limits. **+ Add repository** in the sidebar adds a repo from a folder on this machine, or clones one from GitHub: pick one of your repos (or type `owner/name` or its URL), choose the folder (Browse… opens the Windows folder picker), and it is cloned, registered, given a starter config for its stack, and its pipeline labels are created. It updates live and can show system notifications when a batch merges, a story is blocked or the runner stops.
 
 The UI is a React app in `web/`. Build it once with `npm run build:ui`; until it is built, and always at `/classic`, the server shows the older single-file page.
+
+**The UI looks after itself.** `agent-pipeline ui` starts a small supervisor that is not tied to the terminal or session that ran it, so closing either leaves the UI up. The supervisor:
+- starts the server again if it stops for any reason, waiting longer after each quick failure, up to a minute
+- restarts it when the pipeline's code changes (`src/`, `bin/`), and builds the web UI first when `web/src` changes. A failed build keeps the last good one. Open pages reload by themselves.
+- hands over to a fresh copy of itself when its own code (`src/supervise.mjs`) changes, but only if the new code loads.
+
+Runners, scouts, skills, chats and previews all run in processes of their own, so a restart never interrupts them. A runner keeps the code it started with until you stop and start it again. With `agent-pipeline autostart on`, it starts when you log in to Windows. Its output goes to `~/.agent-pipeline/ui.log`, and `agent-pipeline status` shows whether it is running.
 
 ### Chat
 
@@ -104,12 +117,48 @@ The Agents screen is a chat with an agent in one of your repos. Each message is 
 - **Plan:** read-only, in your main checkout. For questions and plans.
 - **Code:** the agent may edit files, but only in a worktree of its own (`chat-<id>` beside the story worktrees, branch `chat/<id>`). It cannot commit or push. Deleting the chat removes the worktree and branch.
 
+Both modes may read GitHub (`gh issue list/view`, `gh pr view/diff/checks`, `gh run view`), so a chat can look at blocked stories itself. Code mode may also install packages, run the repo's setup and checks, check and start (never create or remove) Docker containers, and run its app with `agent-pipeline app --chat <id>`, which restarts it from the chat's worktree and loads its pages (`--path some/page` for more). **Open PR** commits the chat's changes and opens a pull request.
+
+Chat agents run headless (`claude -p`), where Claude Code has no Artifact tool. **Continue in Claude Code** opens the same conversation in an interactive Claude Code in a terminal window (Windows), where you can ask for artifacts. While that window is open the chat here does not send; close it to carry on, and the agent remembers what was said there.
+
+Each message runs in a process of its own (`agent-pipeline chat-run`), so a reply carries on if the UI server stops or restarts; the server picks it up again when it starts. A message whose process died anyway shows **Resend**.
+
+The Bridge's **Environment** panel edits the repo's env file in the main checkout (values stay hidden until you open one) and turns on `envFile`, so every worktree, preview and chat gets it.
+
 Chats are kept in `~/.agent-pipeline/command.db` (SQLite, built into Node 22.5 and later; the rest of the tool still runs on Node 20).
+
+### Release
+
+For repos that merge many pull requests into a branch and deploy it now and then, without paying for CI on every push. Nothing here runs by itself: the Bridge's **Release** panel shows each deploy branch and waits for you.
+
+```js
+release: {
+  branches: ['dev', 'main'],
+  production: 'main',                    // its deploy asks for confirmation
+  gate: {
+    run: 'bash scripts/ci-local.sh --full',
+    setup: ['npm ci'],                   // default: the repo's setup
+    env: ({ lastDeployed }) => ({ CI_BASE: lastDeployed }),
+  },
+  deploy: [
+    { name: 'Backend', workflow: 'deploy-backend.yml' },                          // gh workflow run, then followed
+    { name: 'Frontend', run: ({ branch }) => `node scripts/vercel-deploy.mjs ${branch}` }, // run in the main checkout
+  ],
+}
+```
+
+- **What would ship.** Each branch shows its head and its last deploy. That is the later of the deploy workflow's last successful run on the branch (`lastDeployedFrom`, by default the first `workflow` step) and the last deploy made from the panel. It also shows the commits in between, and how far production is behind the branch that feeds it.
+- **Run gate.** Runs the gate on this machine, in a worktree of its own (`<worktreeRoot>/gate`) at the branch's exact head. No env file is copied in unless `gate.envFile` is true. It sets `CI=true`, `AGENT_PIPELINE_BRANCH`, `AGENT_PIPELINE_SHA` and `AGENT_PIPELINE_LAST_DEPLOYED`. It takes the same checks lock as the runner, so the two never share a test database or port. The panel shows a live log and Cancel. The failed steps are named when the gate prints them as a list after "N failed". The result also goes to GitHub as the commit status `agent-pipeline/gate`, which costs no Actions minutes; `status: false` turns that off.
+- **Deploy.** Runs the steps one after another, only for a commit the gate passed, or one with exactly the same files. Merging `dev` into `main` therefore needs no second gate when nothing else changed. A `workflow` step is started with `gh workflow run <file> --ref <branch>` and followed until it ends, with a link to the run. A `run` step runs from the commit being shipped, in a worktree of its own (`<worktreeRoot>/deploy`), never your main checkout; it gets the branch and commit in its environment, and can have `setup` commands run first. If the branch moved after the gate passed, the deploy refuses. Steps that already deployed the same commit are skipped, so after a failure pressing Deploy again carries on from the step that failed.
+- **Promote.** With `promoteFrom: 'dev'`, production only ever ships what is on `dev`. Its card has no gate of its own; it shows the commits on `dev` not yet in production and a **Promote dev → main** button, which opens a pull request from `dev` into `main` (or reuses an open one) and merges it with a merge commit, only when `dev`'s head passed the gate and `main` has nothing `dev` lacks. Deploy production is allowed only when `main` has exactly the files of a `dev` commit that passed the gate.
+- Gates and deploys run in processes of their own, so a UI restart does not stop them.
+- **Dependabot.** A panel on the Bridge lists Dependabot's open pull requests, each with its updates, whether it fixes an open security alert, the branch it targets, and whether `promoteFrom` already has it. Dependabot opens security updates against the default branch whatever its config says, so with `promoteFrom` set, nothing merges into production but a promotion (the Merge button refuses), and one aimed at production gets **Bring to dev** instead: a job cherry-picks its commit onto `dev`'s head in `<worktreeRoot>/dependabot` (or, when the lockfile has moved, makes the npm update again), runs `release.gate.setup`, pushes a branch of its own with the repo's pre-push hook running, opens a pull request into `dev` and closes the original with a link. **Bring all** puts every one into a single pull request. One `dev` already has is offered **Close**. One that cannot be brought shows why, and, when the pipeline's agents work on `dev`, **Make it a story**. Its job and log show in the Release panel.
 
 ## A story the pipeline will run
 
 - You opened the issue yourself. The issue text becomes agent instructions, so issues from anyone else are blocked.
 - It has a checklist of acceptance criteria (`- [ ] ...`). The reviewer checks the change against each one.
+- Or it is labelled `bug`: a bug report says what is wrong, so without a checklist it is held to two standard criteria. The problem must no longer happen, fixed at its cause rather than hidden, and a test must reproduce it (fail without the fix, pass with it).
 
 ## Repo config
 
@@ -117,6 +166,8 @@ Chats are kept in `~/.agent-pipeline/command.db` (SQLite, built into Node 22.5 a
 
 | Field | Meaning |
 |---|---|
+| `release` | On-demand gate and deploy of branches: `branches`, `production`, `gate`, `deploy`, `lastDeployedFrom`, `status`. See Release above |
+| `services` | What the repo needs running, e.g. `{ name: 'Postgres', check: 'docker exec my-pg pg_isready', start: 'docker start my-pg' }`. Checked before any setup; started if down |
 | `setup` | Commands run once in a fresh worktree (install, generate, migrate) |
 | `checks` | The gates. Each has a `name` and a `run` command |
 | `checks[].skipIfFailingOnBase` | Skip the check if it already fails before the change |
@@ -138,6 +189,7 @@ A runner refuses to start on a repo with no checks.
 
 - **On the base branch first.** Before any agent starts, every check runs on the base branch. If one fails there, the runner stops and the stories go back in the queue: no story could pass, and the agents would spend their fix rounds on a problem they did not cause. A check with `skipIfFailingOnBase` is skipped for the batch instead.
 - **One at a time.** However many agents are working, only one story's checks run at once, so checks can share a port or a test database.
+- **Something that keeps running.** `agent-pipeline expect --line <regex> [--timeout 120] -- <command>` runs the command, passes once its output shows the line, and stops it; it fails if the command ends first or the time runs out. For booting an operating system in QEMU without a window, say: `agent-pipeline expect --line "Kernel initialized" --timeout 90 -- qemu-system-x86_64 -drive format=raw,file=boot.bin,snapshot=on -serial stdio -display none`.
 - **Again, if you say so.** A check with `retries` is rerun when it fails. Only a failure that repeats goes to an agent.
 
 ### Previews: try a pull request before you merge it
@@ -158,6 +210,8 @@ apps: [{
 - **Where it runs:** in a worktree of its own (`preview-pr-<n>`), with the env file, `worktreeEnv` and `setup` agents get, so a scratch database is fresh for each commit. **Run main** does the same for the base branch as it is on GitHub, to compare beside a pull request. Your checkout, your dev server and your data are never used.
 - **Ports:** from 4400 up. At most 3 previews run at once.
 - **Phones:** `phone: true` shows a QR code for `http://<this computer>:<port>`; anyone on that Wi-Fi can reach it while it runs, and Windows Firewall may ask once. `kind: 'expo'` runs `npx expo start` and shows the `exp://` code for Expo Go.
+- **Several apps:** every app's port is chosen before any starts, so an app can use where another listens: `{port:Backend}` and `{url:Backend}`, by the other app's name. A frontend gets its backend with `env: { VITE_API_URL: '{url:Backend}' }`, and the backend can allow the frontend's origin with `{url:Frontend}`. Apps start in the order listed.
+- **Desktop windows:** `kind: 'window'` is an app with a window on this computer rather than a page, such as an operating system in QEMU. It is up when its `ready` line prints or {port} answers. With `monitor: true`, {port} is QEMU's monitor (`-monitor tcp:127.0.0.1:{port},server,nowait`), and the card gets a **Screen** button: the screen, read every two seconds, and a box that types into it as key presses.
 - **When they end:** a preview stops after 2 hours unused (it keeps its worktree, so starting it again is quick). When its pull request is merged or closed it is deleted with its worktree and database. Only your own pull requests can be previewed.
 - **Clean up** (Apps panel) lists what it would remove (previews, leftover preview worktrees, and scratch databases no worktree uses any more), and removes them when you confirm. Dropping databases needs `scratchDatabases: { of(env), list(ctx), drop(ctx, name) }` in the config. For Postgres with Prisma, for example:
 

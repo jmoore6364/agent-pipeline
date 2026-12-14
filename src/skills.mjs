@@ -10,12 +10,11 @@
 // apart from the skill, in ~/.agent-pipeline/skill-settings.json, so changing a
 // trigger needs no pull request and an agent cannot change it either.
 
-import { spawn } from 'node:child_process'
 import { randomBytes } from 'node:crypto'
 import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { HOME, pidAlive, readJson, repoPaths, settings, today, writeJson } from './core.mjs'
+import { HOME, pidAlive, readJson, repoPaths, settings, spawnUnlinked, today, writeJson } from './core.mjs'
 
 const HERE = path.dirname(fileURLToPath(import.meta.url))
 const BIN = path.resolve(HERE, '..', 'bin', 'agent-pipeline.mjs')
@@ -377,12 +376,12 @@ export function spawnSkill(repo, skillId, trigger, input = {}) {
     const stop = triggeredStop()
     if (stop) return stop
   }
-  const child = spawn(
+  // Unlinked, so the run goes on if the UI server or the runner that started it stops.
+  spawnUnlinked(
     process.execPath,
     [BIN, 'skill', '--repo', repo.path, '--id', skillId, '--trigger', trigger, '--input', Buffer.from(JSON.stringify(input)).toString('base64')],
-    { cwd: repo.path, detached: true, stdio: 'ignore', windowsHide: true }
-  )
-  child.unref()
+    { cwd: repo.path }
+  ).catch((error) => console.error(`The skill ${skillId} did not start: ${error.message}`))
   return ''
 }
 
@@ -412,7 +411,11 @@ export function listDrafts() {
       .filter((f) => f.endsWith('.json'))
       .map((f) => readJson(path.join(DRAFT_DIR, f), null))
       .filter(Boolean)
-      .map((d) => (d.status === 'drafting' && !pidAlive(Number(d.pid)) && d.pid ? { ...d, status: 'failed', error: 'The builder stopped.' } : d))
+      .map((d) =>
+        d.status === 'drafting' && d.pid && !pidAlive(Number(d.pid))
+          ? { ...d, status: d.draft ? 'ready' : 'failed', error: d.draft ? 'The builder stopped before it finished the change.' : 'The builder stopped.' }
+          : d
+      )
       .sort((a, b) => String(b.createdAt).localeCompare(String(a.createdAt)))
   } catch {
     return []
@@ -469,30 +472,8 @@ const DRAFT_SCHEMA = {
   }
 }
 
-/** What a past run left on disk, as text for the builder: plans, reviews, fix rounds. */
-function runMaterial(runDir) {
-  let text = ''
-  for (const file of readdirSync(runDir).sort()) {
-    if (file.endsWith('.raw.json') || !/\.(json|md)$/.test(file) || /^(implement|resume)\.prompt\.md$/.test(file)) continue
-    if (file.endsWith('.prompt.md') && !file.startsWith('fix-')) continue
-    text += `\n### ${file}\n${readFileSync(path.join(runDir, file), 'utf8').slice(0, 8000)}\n`
-    if (text.length > 40_000) break
-  }
-  return text
-}
-
-function draftPrompt(draft) {
-  const source = draft.fromRun ? runMaterial(draft.fromRun.dir) : ''
-  const existing = draft.existing ? `\n# The skill to improve\n${formatSkill(draft.existing)}\n` : ''
-  return `You are writing a skill for coding agents that work on this repository. A skill is a
-SKILL.md: a name, a one-line description of what it does and when to use it, and
-instructions in Markdown that another agent follows. You can read the repository; do
-not change anything.
-
-# What the owner asked for
-${draft.request || '(see the run below)'}
-${existing}${source ? `\n# A past run to learn from\nTurn what this run shows (how the work was done, what went wrong and how it was fixed) into a skill that gets it right first time.\n${source}\n` : ''}
-# How the pipeline runs skills
+/** What the builder is told about how skills run, for a new draft and for a change. */
+const SETTINGS_GUIDE = `# How the pipeline runs skills
 - mode "read": the agent reads the code and returns a report: a summary, findings, a
   verdict (pass/fail/none), optionally a comment, proposals for new stories, lessons.
 - mode "edit": the agent changes code in a worktree; the change goes through the repo's
@@ -505,7 +486,60 @@ ${existing}${source ? `\n# A past run to learn from\nTurn what this run shows (h
   added to that stage's agent.
 - paths: globs; it only runs for stories that touch those files.
 - everyHours: run on a schedule; 0 for never.
-- outputs: proposals, lessons, comment (on the issue or pull request it ran on).
+- outputs: proposals, lessons, comment (on the issue or pull request it ran on).`
+
+/** What a past run left on disk, as text for the builder: plans, reviews, fix rounds. */
+function runMaterial(runDir) {
+  let text = ''
+  for (const file of readdirSync(runDir).sort()) {
+    if (file.endsWith('.raw.json') || !/\.(json|md)$/.test(file) || /^(implement|resume)\.prompt\.md$/.test(file)) continue
+    if (file.endsWith('.prompt.md') && !file.startsWith('fix-')) continue
+    text += `\n### ${file}\n${readFileSync(path.join(runDir, file), 'utf8').slice(0, 8000)}\n`
+    if (text.length > 40_000) break
+  }
+  return text
+}
+
+/** The builder's prompt for changing a draft that exists: the draft as it stands, and what to change. */
+function revisePrompt(draft) {
+  return `You are changing a skill for coding agents that work on this repository. A skill is a
+SKILL.md: a name, a one-line description of what it does and when to use it, and
+instructions in Markdown that another agent follows. You can read the repository; do
+not change anything.
+
+# The skill as it stands
+${formatSkill(draft.draft)}
+
+# Its settings
+${JSON.stringify(draft.settings || {}, null, 2)}
+${draft.request ? `\n# What it was first asked for\n${draft.request}\n` : ''}
+# What the owner wants changed
+${draft.revise}
+
+# Write
+- Make the change asked for, and keep everything else as it is: the name, the wording
+  of untouched steps, and the settings, unless the change is about them.
+- Read the code where the change needs it, so new instructions name real files, helpers
+  and commands.
+- Return the whole skill, not only the changed part. In notes, say in a sentence or two
+  what you changed.
+
+${SETTINGS_GUIDE}`
+}
+
+function draftPrompt(draft) {
+  if (draft.revise) return revisePrompt(draft)
+  const source = draft.fromRun ? runMaterial(draft.fromRun.dir) : ''
+  const existing = draft.existing ? `\n# The skill to improve\n${formatSkill(draft.existing)}\n` : ''
+  return `You are writing a skill for coding agents that work on this repository. A skill is a
+SKILL.md: a name, a one-line description of what it does and when to use it, and
+instructions in Markdown that another agent follows. You can read the repository; do
+not change anything.
+
+# What the owner asked for
+${draft.request || '(see the run below)'}
+${existing}${source ? `\n# A past run to learn from\nTurn what this run shows (how the work was done, what went wrong and how it was fixed) into a skill that gets it right first time.\n${source}\n` : ''}
+${SETTINGS_GUIDE}
 
 # Write
 - Instructions that are specific to this repository: real file paths, real helpers,
@@ -548,17 +582,22 @@ export async function buildDraft(id, { runAsync, agentEnv, takeSlot, loadRepoCon
       recordSkill(costUsd)
       if (parsed.is_error || !parsed.structured_output) throw new Error(`The builder failed: ${String(parsed.result || parsed.subtype).slice(0, 300)}`)
       const o = parsed.structured_output
+      const base = draft.revise ? draft.settings || DEFAULT_SKILL_SETTINGS : DEFAULT_SKILL_SETTINGS
       const name = String(o.name || '').toLowerCase().replace(/[^a-z0-9-]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 60) || 'new-skill'
       let suggested
       try {
-        suggested = cleanSettings({ mode: o.mode, commands: o.commands || [], outputs: o.outputs || [], events: o.events || [], addOn: o.addOn || [], gate: o.mode === 'edit' ? 'off' : o.gate || 'off', paths: o.paths || [], everyHours: o.everyHours || 0 })
+        // A change starts from the draft's settings, so what the builder is not asked about (repos, model, cap) stays.
+        suggested = cleanSettings({ mode: o.mode, commands: o.commands || [], outputs: o.outputs || [], events: o.events || [], addOn: o.addOn || [], gate: o.mode === 'edit' ? 'off' : o.gate || 'off', paths: o.paths || [], everyHours: o.everyHours || 0 }, base)
       } catch {
-        suggested = cleanSettings({ mode: o.mode === 'edit' ? 'edit' : 'read' })
+        suggested = draft.revise ? base : cleanSettings({ mode: o.mode === 'edit' ? 'edit' : 'read' })
       }
       draft = updateDraft(id, {
         status: 'ready',
         pid: null,
-        costUsd,
+        error: null,
+        revise: null,
+        // A change keeps the draft's earlier work in what it cost.
+        costUsd: (draft.revise ? Number(draft.costUsd) || 0 : 0) + costUsd,
         notes: o.notes || '',
         draft: { name, description: o.description, body: o.instructions },
         settings: suggested
@@ -567,11 +606,12 @@ export async function buildDraft(id, { runAsync, agentEnv, takeSlot, loadRepoCon
       release()
     }
   } catch (error) {
-    updateDraft(id, { status: 'failed', pid: null, error: error.message })
+    // A change that fails leaves the draft as it was, to change by hand or ask again.
+    if (draft.draft) updateDraft(id, { status: 'ready', pid: null, revise: null, error: `The change did not work: ${error.message}` })
+    else updateDraft(id, { status: 'failed', pid: null, error: error.message })
   }
 }
 
 export function spawnDraft(id) {
-  const child = spawn(process.execPath, [BIN, 'skill-draft', '--id', id], { detached: true, stdio: 'ignore', windowsHide: true })
-  child.unref()
+  spawnUnlinked(process.execPath, [BIN, 'skill-draft', '--id', id]).catch((error) => console.error(`The skill draft did not start: ${error.message}`))
 }

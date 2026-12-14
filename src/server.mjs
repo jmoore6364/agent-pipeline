@@ -5,17 +5,19 @@
 // knows, and the Host header must be this server. That stops another website
 // open in the same browser from driving it.
 
-import { spawn } from 'node:child_process'
 import { randomBytes } from 'node:crypto'
 import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import http from 'node:http'
+import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { MODES, isRunning, removeWorktree, sendMessage, stopMessage } from './chat.mjs'
+import { MODES, chatPullRequest, inTerminal, isRunning, liveReply, openInTerminal, openPullRequest, removeWorktree, resumeChats, sendMessage, stopMessage } from './chat.mjs'
 import {
-  appsOf, cleanup, cleanupPlan, deletePreview, launchPreview, listPreviews, previewId, previewLog, readPreview, stopPreview,
+  appsOf, cleanup, cleanupPlan, deletePreview, launchPreview, listPreviews, previewId, previewLog, previewScreen, previewType, readPreview, stopPreview,
   sweepPreviews, touchPreview
 } from './apps.mjs'
+import { cancelJob, jobLog, logTail, promote, reconcileJobs, releaseOverview, releaseSettings, releaseState, startJob } from './release.mjs'
+import { closePull, dependabotOverview, storyFor } from './dependabot.mjs'
 import { deleteSession, getSession, listMessages, listSessions } from './db.mjs'
 import { deleteMemory, memories, proposalBody, proposals, saveMemory, updateProposal } from './knowledge.mjs'
 import {
@@ -24,9 +26,9 @@ import {
   runDirFor, saveSharedSkill, saveSkillSettings, skillSpentToday, spawnDraft, spawnSkill, updateDraft, writeDraftSkill
 } from './skills.mjs'
 import {
-  CONFIG_NAME, HOME, LABEL, PIPELINE_BRANCH, acceptanceCriteria, addRepo, ensureLabels, ghAsync, isWindows, killTree,
+  CONFIG_NAME, HOME, LABEL, PIPELINE_BRANCH, addRepo, storyCriteria, ensureLabels, ensureLabelsAsync, ghAsync, isWindows, killTree, runAsync,
   loadRepoConfig, mergePr, pidAlive, readJson, removeRepo, repoPaths, repos, run, runnerPid, saveSettings, setLabel, settings, spentToday, subIssueCounts,
-  starterConfig, subIssueCountsArgs, swapLabel, tail, taskListRefs, writeJson
+  spawnUnlinked, starterConfig, subIssueCountsArgs, swapLabel, tail, taskListRefs, writeJson
 } from './core.mjs'
 
 const HERE = path.dirname(fileURLToPath(import.meta.url))
@@ -85,12 +87,24 @@ async function loadIssues(repo, entry) {
       ghAsync(repo.path, ['issue', 'list', '--state', 'open', '--limit', '200', '--json', 'number,title,labels,author,body,url']),
       // Sub-issue links are extra: without them a feature can still list its sub-stories as a task list.
       ghAsync(repo.path, subIssueCountsArgs(repo.name)).then(subIssueCounts, () => new Map()),
-      ghAsync(repo.path, ['pr', 'list', '--state', 'open', '--limit', '100', '--json', 'number,title,url,headRefName,isDraft'])
+      ghAsync(repo.path, ['pr', 'list', '--state', 'open', '--limit', '100', '--json', 'number,title,url,headRefName,baseRefName,isDraft,isCrossRepository,author'])
     ])
-    // Only the pipeline's own pull requests get a Merge button.
+    // Every open pull request that is ready, the pipeline's own first. Only the
+    // pipeline's hold the queue; one from a fork never gets a preview, since that
+    // would run someone else's code on this machine.
     prs = JSON.parse(pulls)
-      .filter((pr) => PIPELINE_BRANCH.test(pr.headRefName) && !pr.isDraft)
-      .map((pr) => ({ number: pr.number, title: pr.title, url: pr.url }))
+      .filter((pr) => !pr.isDraft)
+      .map((pr) => ({
+        number: pr.number,
+        title: pr.title,
+        url: pr.url,
+        branch: pr.headRefName,
+        into: pr.baseRefName,
+        pipeline: PIPELINE_BRANCH.test(pr.headRefName),
+        fork: Boolean(pr.isCrossRepository),
+        author: pr.author?.login || ''
+      }))
+      .sort((a, b) => b.pipeline - a.pipeline || a.number - b.number)
     issues = JSON.parse(list)
       .map((issue) => {
         const labels = issue.labels.map((l) => l.name)
@@ -101,7 +115,7 @@ async function loadIssues(repo, entry) {
           url: issue.url,
           state: agentLabel ? agentLabel.slice('agent:'.length) : '',
           labels: labels.filter((l) => !l.startsWith('agent:')),
-          criteria: acceptanceCriteria(issue.body).length,
+          criteria: storyCriteria(issue).length,
           subStories: Math.max(subs.get(issue.number) || 0, taskListRefs(issue.body, repo.name).length),
           mine: issue.author?.login === me
         }
@@ -153,15 +167,105 @@ function findRepo(name) {
   return repo
 }
 
-function startRunner(repo) {
+// ---------------------------------------------------------------- the env file
+
+// The repo's env file in its main checkout, edited from the Environment panel. It is
+// copied into every worktree the pipeline makes (config `envFile`). Values are only
+// ever sent to the page one at a time, when asked for, and never logged.
+
+const ENV_KEY = /^[A-Za-z_][A-Za-z0-9_]*$/
+const ENV_LINE = /^\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=(.*)$/
+
+function envLines(file) {
+  return existsSync(file) ? readFileSync(file, 'utf8').split(/\r?\n/) : []
+}
+
+function envValue(raw) {
+  const v = raw.trim()
+  const quoted = v.match(/^(['"])(.*)\1$/)
+  if (!quoted) return v.replace(/\s+#.*$/, '')
+  return quoted[1] === '"' ? quoted[2].replace(/\\(["\\])/g, '$1') : quoted[2]
+}
+
+const envQuote = (value) => (/^[A-Za-z0-9_./:@+-]*$/.test(value) ? value : `"${value.replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"`)
+
+async function envInfo(repo) {
+  const cfg = await loadRepoConfig(repo.path)
+  const name = cfg.envFile || '.env'
+  const file = path.join(repo.path, name)
+  const keys = envLines(file).map((l) => l.match(ENV_LINE)).filter(Boolean).map((m) => ({ key: m[1], set: envValue(m[2]) !== '' }))
+  const have = new Set(keys.map((k) => k.key))
+  const exampleName = ['.env.example', '.env.sample', '.env.template'].find((n) => existsSync(path.join(repo.path, n)))
+  const missing = exampleName
+    ? envLines(path.join(repo.path, exampleName))
+        .map((l) => l.match(ENV_LINE))
+        .filter((m) => m && !have.has(m[1]))
+        // Placeholders for secrets are not worth copying; plain settings are.
+        .map((m) => ({ key: m[1], example: /KEY|SECRET|TOKEN|PASSWORD/i.test(m[1]) ? '' : envValue(m[2]) }))
+    : []
+  const ignored = run('git', ['check-ignore', '-q', name], { cwd: repo.path }).ok
+  return { file: name, exists: existsSync(file), enabled: Boolean(cfg.envFile), configFound: cfg.found, ignored, keys, missing, example: exampleName || null }
+}
+
+/** Sets (or, with value null, removes) one key, keeping the rest of the file as it is. */
+async function envSet(repo, key, value) {
+  if (!ENV_KEY.test(String(key || ''))) throw new Error('A key is letters, digits and _ and does not start with a digit.')
+  if (value !== null && /[\r\n]/.test(String(value))) throw new Error('A value is one line.')
+  const cfg = await loadRepoConfig(repo.path)
+  const name = cfg.envFile || '.env'
+  if (!run('git', ['check-ignore', '-q', name], { cwd: repo.path }).ok) {
+    throw new Error(`${name} is not ignored by git in this repo, so its secrets could be committed. Add it to .gitignore first.`)
+  }
+  const file = path.join(repo.path, name)
+  const lines = envLines(file)
+  const at = lines.findIndex((l) => l.match(ENV_LINE)?.[1] === key)
+  if (value === null) {
+    if (at >= 0) lines.splice(at, 1)
+  } else if (at >= 0) {
+    lines[at] = `${key}=${envQuote(String(value))}`
+  } else {
+    while (lines.length && lines[lines.length - 1] === '') lines.pop()
+    lines.push(`${key}=${envQuote(String(value))}`)
+  }
+  writeFileSync(file, `${lines.join('\n').replace(/\n+$/, '')}\n`)
+  if (!cfg.envFile) enableEnvFile(repo, name)
+  return envInfo(repo)
+}
+
+/** Turns on `envFile` in the repo's config, so worktrees get a copy. */
+function enableEnvFile(repo, name) {
+  const file = path.join(repo.path, CONFIG_NAME)
+  if (!existsSync(file)) throw new Error(`Saved, but there is no ${CONFIG_NAME} to turn on envFile in.`)
+  const text = readFileSync(file, 'utf8')
+  const line = `envFile: '${name}',`
+  const next = /^(\s*)\/\/\s*envFile:.*$/m.test(text)
+    ? text.replace(/^(\s*)\/\/\s*envFile:.*$/m, (_, indent) => `${indent}${line}`)
+    : text.replace(/export default \{\r?\n/, (head) => `${head}  ${line}\n`)
+  if (next === text) throw new Error(`Saved, but envFile could not be turned on in ${CONFIG_NAME}: add \`${line}\` to it.`)
+  writeFileSync(file, next)
+}
+
+// Unlinked from the server, so a runner goes on when the server restarts or is stopped.
+async function startRunner(repo) {
   if (runnerPid(repo.name)) throw new Error('A runner is already working on this repo.')
-  const child = spawn(process.execPath, [BIN, 'run', '--repo', repo.path], {
-    cwd: repo.path,
-    detached: true,
-    stdio: 'ignore',
-    windowsHide: true
-  })
-  child.unref()
+  // The runner refuses to start without checks; say so here rather than let it exit unseen.
+  const cfg = await loadRepoConfig(repo.path)
+  if (!cfg.found || cfg.checks.length === 0) {
+    throw new Error(`${repo.name} has no checks configured, so the runner will not start. Add the commands that prove a change works to checks in ${CONFIG_NAME}.`)
+  }
+  const paths = repoPaths(repo.name)
+  mkdirSync(paths.dir, { recursive: true })
+  const errFile = path.join(paths.dir, 'runner.err')
+  const pid = await spawnUnlinked(process.execPath, [BIN, 'run', '--repo', repo.path], { cwd: repo.path, errFile })
+  // A runner that fails its own start-up checks exits within seconds: report why.
+  for (let waited = 0; waited < 8000; waited += 250) {
+    await new Promise((resolve) => setTimeout(resolve, 250))
+    if (runnerPid(repo.name)) return
+    if (!pidAlive(pid)) {
+      const why = existsSync(errFile) ? readFileSync(errFile, 'utf8').trim() : ''
+      throw new Error(`The runner stopped as it started${why ? `: ${why.split('\n').slice(-5).join(' ')}` : '.'}`)
+    }
+  }
 }
 
 function stopRunner(repo) {
@@ -281,10 +385,16 @@ function searchRuns(repo, query) {
   return hits
 }
 
-/** The Merge button: merges one of the pipeline's open pull requests with the repo's merge method. */
+/** The Merge button: merges one of the repo's open pull requests with the repo's merge method. */
 async function mergePull(repo, number) {
   const entry = issueCache.get(repo.name)
-  if (!entry?.prs.some((pr) => pr.number === number)) throw new Error('That is not an open pull request from the pipeline.')
+  const pr = entry?.prs.find((p) => p.number === number)
+  if (!pr) throw new Error('That is not an open pull request in this repo, or it is a draft.')
+  // With promotion set up, production only changes by promoting: nothing else merges into it.
+  const { rs } = await releaseFor(repo)
+  if (rs?.promoteFrom && pr.into === rs.production && pr.branch !== rs.promoteFrom) {
+    throw new Error(`#${number} targets ${rs.production}, which only changes by promoting ${rs.promoteFrom}. Bring it to ${rs.promoteFrom} instead${pr.author === 'app/dependabot' ? ' (the Dependabot panel does that)' : ''}, or change its base to ${rs.promoteFrom} on GitHub.`)
+  }
   const cfg = await loadRepoConfig(repo.path)
   const how = await mergePr(repo.path, number, cfg.mergeMethod || 'squash')
   if (how === 'merged') {
@@ -324,14 +434,91 @@ function appsFor(repo) {
   return entry.apps
 }
 
+/** Sends a chat message; resolves to the session once the agent has started. The reply arrives on the event stream. */
+function startChat(message) {
+  return new Promise((resolve, reject) => {
+    sendMessage(message, (event) => {
+      if (event.type === 'start') resolve(event.session)
+      broadcast('chat', event)
+    }).catch(reject)
+  })
+}
+
+const plainText = (text) => String(text || '').replace(/\x1b\[[0-9;?]*[A-Za-z]/g, '')
+
+/**
+ * "Fix with an agent": a code chat about a preview that failed, with the
+ * error and the end of the app's log. A chat's own app goes back to that chat.
+ */
+async function fixPreview(p, appName) {
+  if (p.source === 'pr') throw new Error('A pull request is fixed by its story in the pipeline, not by a chat.')
+  const app = (p.apps || []).find((a) => a.name === appName) || (p.apps || [])[0]
+  const log = app ? plainText(previewLog(p.id, app.name)).trimEnd().split('\n').slice(-60).join('\n') : ''
+  const prepare = plainText(previewLog(p.id, 'prepare')).trimEnd().split('\n').slice(-30).join('\n')
+  const where = p.source === 'chat' ? 'from your worktree' : `from ${p.branch || 'the base branch'}`
+  const errorLine = plainText(p.error).split('\n').find((l) => l.trim()) || (log.match(/^.*(error|cannot|failed).*$/im) || [''])[0]
+  const text = [
+    `Fix the ${app?.name || 'app'}${errorLine ? `: ${errorLine.trim().slice(0, 100)}` : ''}`,
+    '',
+    `The app fails when run ${where}.${p.status === 'failed' && p.error ? `\n\nThe preview says:\n\`\`\`\n${plainText(p.error).slice(0, 3000)}\n\`\`\`` : ''}`,
+    log ? `\nThe end of ${app.name}'s log:\n\`\`\`\n${log}\n\`\`\`` : '',
+    prepare.trim() && p.status === 'failed' ? `\nThe end of the setup log:\n\`\`\`\n${prepare}\n\`\`\`` : '',
+    '\nFind the cause and fix it in your worktree. Then run the app and keep going until every page loads.'
+  ].join('\n')
+  return { session: await startChat({ sessionId: p.source === 'chat' ? p.chat : null, repoName: p.repo, mode: 'code', text }) }
+}
+
+/**
+ * "Fix with an agent" on the setup alert: a code chat, on a worktree of the base
+ * branch, given what failed. Its fix becomes a pull request with Open PR.
+ */
+async function fixSetup(repo) {
+  const failure = readJson(path.join(repoPaths(repo.name).dir, 'setup-failure.json'), null)
+  if (!failure) throw new Error('Nothing is failing: the last batch set up fine.')
+  const cfg = await loadRepoConfig(repo.path)
+  const text =
+    failure.kind === 'service'
+      ? [
+          `A service this repo needs is down, so the agent pipeline stopped: ${failure.title}`,
+          '',
+          `\`\`\`\n${plainText(failure.output).slice(-4000)}\n\`\`\``,
+          '',
+          `The config's services: ${JSON.stringify(cfg.services || [])}.`,
+          'Find out why it is down and get it running (you may check and start Docker containers). If the fix is outside what you may do, say exactly what the owner should do.'
+        ].join('\n')
+      : [
+          `Setup fails on the base branch ${failure.base}: \`${failure.command}\``,
+          '',
+          'The agent pipeline runs these setup steps in a fresh worktree of the base branch before any story starts, and this one failed three times, so every queued story was put back and the runner stopped:',
+          (cfg.setup || []).filter((c) => typeof c === 'string').map((c) => `- \`${c}\``).join('\n'),
+          '',
+          `Its output:\n\`\`\`\n${plainText(failure.output).slice(-6000)}\n\`\`\``,
+          '',
+          'Your worktree starts from the same base branch. Run the setup steps there, find the cause and fix it in the repo (a lockfile out of step with package.json, a migration, a missing dependency), and run them again until they all pass. Then say what you changed: the owner opens a pull request with Open PR, merges it, and starts the runner.'
+        ].join('\n')
+  return { session: await startChat({ sessionId: null, repoName: repo.name, mode: 'code', text }) }
+}
+
 async function previewAction(body) {
   const id = body.id ? String(body.id) : null
   switch (body.action) {
     case 'launch': {
       const repo = findRepo(body.repo)
+      const chat = body.chat ? Number(body.chat) : null
+      if (chat) {
+        const session = await getSession(chat)
+        if (!session || session.repo !== repo.name) throw new Error('No such chat for this repo.')
+        if (!session.worktree || !existsSync(session.worktree)) throw new Error('This chat has no worktree yet: it is made when the agent first works in code mode.')
+        return launchPreview(BIN, repo, null, chat)
+      }
       const pr = body.pr ? Number(body.pr) : null
-      if (pr && !issuesFor(repo).prs.some((p) => p.number === pr)) throw new Error('Previews run open pull requests from the pipeline.')
+      if (pr && !issuesFor(repo).prs.some((p) => p.number === pr && !p.fork)) throw new Error('Previews run open pull requests from branches of this repo, never from a fork.')
       return launchPreview(BIN, repo, pr)
+    }
+    case 'fix': {
+      const p = listPreviews().find((x) => x.id === id)
+      if (!p) throw new Error('No such preview.')
+      return fixPreview(p, body.app)
     }
     case 'stop':
       return stopPreview(id)
@@ -446,6 +633,17 @@ async function skillAction(body) {
         settings: from ? from.settings : { ...DEFAULT_SKILL_SETTINGS }
       })
     }
+    case 'revise-draft': {
+      // The builder changes a draft as it stands, as the owner asks in their own words.
+      const draft = readDraft(id)
+      if (!draft?.draft) throw new Error('That draft is gone.')
+      if (draft.status === 'drafting') throw new Error('The builder is already working on this draft.')
+      const request = String(body.request || '').trim().slice(0, 10_000)
+      if (!request) throw new Error('Say what to change.')
+      const next = updateDraft(id, { status: 'drafting', revise: request, error: null, revisions: [...(draft.revisions || []), request] })
+      spawnDraft(id)
+      return next
+    }
     case 'update-draft': {
       const draft = readDraft(id)
       if (!draft) throw new Error('That draft is gone.')
@@ -530,6 +728,36 @@ function skillsState() {
   }
 }
 
+// ---------------------------------------------------------------- releases
+
+// Each repo's release settings as of the last look: { rs } or { rs: null, error }.
+const releaseConfigs = new Map()
+
+async function releaseFor(repo) {
+  let entry
+  try {
+    entry = { rs: releaseSettings(await loadRepoConfig(repo.path)) }
+  } catch (error) {
+    entry = { rs: null, error: error.message.split('\n')[0] }
+  }
+  releaseConfigs.set(repo.name, entry)
+  return entry
+}
+
+async function releaseRequired(repo) {
+  const { rs, error } = await releaseFor(repo)
+  if (!rs) throw new Error(error || `Release is not set up for this repo: add a release block to its ${CONFIG_NAME}.`)
+  return rs
+}
+
+/** Every half minute: reread the settings, and close out jobs whose process died. Nothing is started here. */
+async function releaseTick() {
+  for (const repo of repos()) {
+    const { rs } = await releaseFor(repo)
+    if (rs) await reconcileJobs(repo, rs).catch(() => {})
+  }
+}
+
 function state() {
   return {
     previews: listPreviews(),
@@ -547,6 +775,9 @@ function state() {
         configFound: existsSync(path.join(repo.path, CONFIG_NAME)),
         runnerPid: pid,
         status: pid ? readJson(paths.status, {}) : null,
+        // What stopped the runner before any agent started: setup failing on the base branch, or a service down.
+        setupFailure: readJson(path.join(paths.dir, 'setup-failure.json'), null),
+        release: releaseState(repo.name, releaseConfigs.get(repo.name)),
         log: existsSync(paths.log) ? tail(readFileSync(paths.log, 'utf8').slice(-40_000), 60) : '',
         issues,
         prs,
@@ -591,6 +822,105 @@ function readBody(req) {
   })
 }
 
+// ---------------------------------------------------------------- adding repos
+
+const CLONE_FILE = path.join(HOME, 'clone.json')
+const unquote = (text) => String(text || '').trim().replace(/^["']|["']$/g, '').trim()
+
+/** Registers a repo, and writes the starter config into it if it has none. */
+function register(dir) {
+  const repo = addRepo(dir)
+  const file = path.join(repo.path, CONFIG_NAME)
+  const wrote = !existsSync(file)
+  const starter = wrote ? starterConfig(repo.path) : null
+  if (starter) writeFileSync(file, starter.text)
+  return { ...repo, wroteConfig: wrote, config: file, kind: starter?.kind ?? null }
+}
+
+/** Where clones go by default: the last folder cloned into, else the folder the newest repo sits in. */
+function cloneParent() {
+  const saved = readJson(CLONE_FILE, {}).parent
+  if (saved) return saved
+  const list = repos()
+  return list.length ? path.dirname(list[list.length - 1].path) : path.join(os.homedir(), 'Projects')
+}
+
+let githubCache = null
+
+/** The signed-in account's own repos, newest first. Kept for a minute. */
+async function githubRepos(fresh) {
+  if (!fresh && githubCache && Date.now() - githubCache.at < 60_000) return githubCache.list
+  const out = await ghAsync(os.homedir(), [
+    'repo', 'list', '--limit', '300', '--json', 'nameWithOwner,description,isPrivate,isArchived,isFork,updatedAt'
+  ])
+  const list = JSON.parse(out).sort((a, b) => String(b.updatedAt).localeCompare(String(a.updatedAt)))
+  githubCache = { at: Date.now(), list }
+  return list
+}
+
+/** `owner/name` from `owner/name`, an https URL or an ssh URL. */
+function repoSpec(text) {
+  const s = unquote(text).replace(/\/+$/, '').replace(/\.git$/, '')
+  const m = s.match(/^(?:https?:\/\/(?:www\.)?github\.com\/|git@github\.com:)?([A-Za-z0-9_.-]+)\/([A-Za-z0-9_.-]+)$/)
+  if (!m) throw new Error('Name the repo as owner/name, or paste its GitHub URL.')
+  return `${m[1]}/${m[2]}`
+}
+
+/** Clones a GitHub repo into a new or empty folder, then registers it like Add does. */
+async function cloneRepo(body) {
+  const name = repoSpec(body.repo)
+  if (repos().some((r) => r.name.toLowerCase() === name.toLowerCase())) throw new Error(`${name} is already in the pipeline.`)
+  const raw = unquote(body.dir)
+  if (!raw) throw new Error('Choose the folder to clone into.')
+  if (!path.isAbsolute(raw)) throw new Error('Give the full path of the folder to clone into.')
+  const dir = path.resolve(raw)
+  const existed = existsSync(dir)
+  if (existed && (!statSync(dir).isDirectory() || readdirSync(dir).length)) {
+    throw new Error(`${dir} already has files in it. Choose a new or empty folder.`)
+  }
+  mkdirSync(path.dirname(dir), { recursive: true })
+  const result = await runAsync('gh', ['repo', 'clone', name, dir], { cwd: path.dirname(dir), timeoutMs: 20 * 60_000 })
+  if (!result.ok) {
+    // Leave nothing half-made behind: remove what the clone created.
+    rmSync(dir, { recursive: true, force: true })
+    if (existed) mkdirSync(dir, { recursive: true })
+    const reason = result.out.trim().split('\n').map((l) => l.trim()).filter(Boolean).pop() || `exit code ${result.code}`
+    throw new Error(`Cloning ${name} failed: ${reason}`)
+  }
+  // A clone of a fork makes the upstream gh's default repo; the pipeline works on the repo that was cloned.
+  await runAsync('gh', ['repo', 'set-default', name], { cwd: dir })
+  writeJson(CLONE_FILE, { parent: path.dirname(dir) })
+  const added = register(dir)
+  let labels = true
+  try {
+    await ensureLabelsAsync(added.path)
+  } catch {
+    labels = false
+  }
+  return { ...added, cloned: true, labels }
+}
+
+/** Opens the system's folder picker on this machine. Resolves to the chosen folder, or '' when cancelled. */
+async function pickFolder(start) {
+  if (!isWindows) throw new Error('The folder picker is only on Windows for now. Type the folder instead.')
+  // The start folder goes in through the environment, so no path needs quoting inside the script.
+  const script = [
+    'Add-Type -AssemblyName System.Windows.Forms',
+    '$owner = New-Object System.Windows.Forms.Form -Property @{ TopMost = $true; ShowInTaskbar = $false }',
+    '$dialog = New-Object System.Windows.Forms.FolderBrowserDialog',
+    "$dialog.Description = 'Choose the folder to clone into'",
+    '$dialog.ShowNewFolderButton = $true',
+    'if ($env:AP_START -and (Test-Path -LiteralPath $env:AP_START)) { $dialog.SelectedPath = $env:AP_START }',
+    "if ($dialog.ShowDialog($owner) -eq 'OK') { [Console]::Out.Write($dialog.SelectedPath) }"
+  ].join('; ')
+  const result = await runAsync('powershell.exe', ['-NoProfile', '-STA', '-Command', script], {
+    env: { AP_START: start || cloneParent() },
+    timeoutMs: 10 * 60_000
+  })
+  if (!result.ok) throw new Error('The folder picker did not open.')
+  return result.stdout.trim()
+}
+
 async function api(req, url) {
   const q = url.searchParams
   const route = `${req.method} ${url.pathname}`
@@ -615,24 +945,77 @@ async function api(req, url) {
       return { name, text: text.length > 400_000 ? `(showing the last 400,000 characters)\n${text.slice(-400_000)}` : text }
     }
     case 'POST /api/repos': {
-      // Registers the repo, and writes the starter config into it if it has none.
-      const dir = String(body.path || '').trim().replace(/^["']|["']$/g, '')
+      const dir = unquote(body.path)
       if (!dir) throw new Error('Paste the folder of a git repository.')
       if (!existsSync(dir)) throw new Error(`There is no folder ${dir}.`)
-      const repo = addRepo(dir)
-      const file = path.join(repo.path, CONFIG_NAME)
-      const wrote = !existsSync(file)
-      const starter = wrote ? starterConfig(repo.path) : null
-      if (starter) writeFileSync(file, starter.text)
-      return { ...repo, wroteConfig: wrote, config: file, kind: starter?.kind ?? null }
+      return register(dir)
     }
+    case 'GET /api/github/repos':
+      return { repos: await githubRepos(q.get('fresh') === '1'), parent: cloneParent(), sep: path.sep }
+    case 'POST /api/repos/clone':
+      return cloneRepo(body)
+    case 'POST /api/pick-folder':
+      return { path: await pickFolder(unquote(body.start)) }
     case 'POST /api/repos/remove':
       if (runnerPid(body.repo)) throw new Error('Stop the runner first.')
       removeRepo(findRepo(body.repo).name)
       return {}
+    case 'GET /api/release': {
+      const repo = findRepo(url.searchParams.get('repo'))
+      const rs = await releaseRequired(repo)
+      const cfg = await loadRepoConfig(repo.path)
+      const base = cfg.baseBranch || (await ghAsync(repo.path, ['repo', 'view', '--json', 'defaultBranchRef', '-q', '.defaultBranchRef.name']))
+      return releaseOverview(repo, rs, base)
+    }
+    case 'GET /api/dependabot': {
+      const repo = findRepo(url.searchParams.get('repo'))
+      const { rs } = await releaseFor(repo)
+      const cfg = await loadRepoConfig(repo.path)
+      const base = cfg.baseBranch || (await ghAsync(repo.path, ['repo', 'view', '--json', 'defaultBranchRef', '-q', '.defaultBranchRef.name']))
+      return dependabotOverview(repo, rs, base)
+    }
+    case 'POST /api/dependabot': {
+      const repo = findRepo(body.repo)
+      const numbers = [].concat(body.numbers ?? body.number).map(Number)
+      if (!numbers.length || !numbers.every(Number.isInteger)) throw new Error('Which pull requests?')
+      const { rs } = await releaseFor(repo)
+      let done = {}
+      if (body.action === 'bring') {
+        if (!rs) throw new Error(`Release is not set up for this repo, so there is no branch to bring updates to: add release.promoteFrom to its ${CONFIG_NAME}.`)
+        done = await startJob(repo, rs, 'deps', rs.promoteFrom, { prs: numbers })
+      } else if (body.action === 'close') {
+        const why = String(body.why || '').slice(0, 300) || 'Not wanted.'
+        for (const n of numbers) await closePull(repo, n, why)
+      } else if (body.action === 'story') {
+        if (!rs?.promoteFrom) throw new Error('Stories for updates are for repos with release.promoteFrom.')
+        done = await storyFor(repo, numbers[0], rs.promoteFrom)
+      } else throw new Error('Unknown action.')
+      forget(repo)
+      pushState()
+      return done
+    }
+    case 'GET /api/release/log': {
+      const repo = findRepo(url.searchParams.get('repo'))
+      return { text: logTail(jobLog(repo.name, url.searchParams.get('id') || ''), Number(url.searchParams.get('lines')) || 400) }
+    }
+    case 'POST /api/release': {
+      const repo = findRepo(body.repo)
+      const rs = await releaseRequired(repo)
+      if (body.action === 'gate' || body.action === 'deploy') await startJob(repo, rs, body.action, String(body.branch || ''), { confirm: body.confirm === true })
+      else if (body.action === 'cancel') cancelJob(repo, String(body.id))
+      else if (body.action === 'promote') {
+        if (body.confirm !== true) throw new Error('Promoting needs confirming.')
+        const done = await promote(repo, rs)
+        forget(repo)
+        pushState()
+        return done
+      } else throw new Error('Unknown action.')
+      pushState()
+      return {}
+    }
     case 'POST /api/runner': {
       const repo = findRepo(body.repo)
-      if (body.action === 'start') startRunner(repo)
+      if (body.action === 'start') await startRunner(repo)
       else if (body.action === 'stop') stopRunner(repo)
       else throw new Error('Unknown action.')
       return {}
@@ -658,9 +1041,8 @@ async function api(req, url) {
       const file = path.join(repoPaths(repo.name).dir, 'scout.json')
       const record = readJson(file, {})
       if (pidAlive(Number(record.pid))) throw new Error('The scout is already looking.')
-      const child = spawn(process.execPath, [BIN, 'scout', '--repo', repo.path], { cwd: repo.path, detached: true, stdio: 'ignore', windowsHide: true })
-      child.unref()
-      writeJson(file, { ...record, requestedAt: new Date().toISOString(), lastAt: new Date().toISOString(), pid: child.pid })
+      const pid = await spawnUnlinked(process.execPath, [BIN, 'scout', '--repo', repo.path], { cwd: repo.path })
+      writeJson(file, { ...record, requestedAt: new Date().toISOString(), lastAt: new Date().toISOString(), pid })
       return {}
     }
     case 'POST /api/skills':
@@ -684,6 +1066,14 @@ async function api(req, url) {
       return mergePull(findRepo(body.repo), Number(body.number))
     case 'POST /api/previews':
       return previewAction(body)
+    case 'GET /api/previews/screen': {
+      // A window app's screen through QEMU's monitor, as a data URL for an <img>.
+      const png = await previewScreen(String(q.get('id') || ''), String(q.get('app') || ''))
+      return { png: `data:image/png;base64,${png.toString('base64')}`, at: new Date().toISOString() }
+    }
+    case 'POST /api/previews/type':
+      await previewType(String(body.id || ''), String(body.app || ''), String(body.text ?? ''), body.enter !== false)
+      return {}
     case 'GET /api/previews/log': {
       const id = String(q.get('id') || '')
       const preview = readPreview(id)
@@ -694,23 +1084,44 @@ async function api(req, url) {
     case 'POST /api/settings':
       return saveSettings(body)
     case 'GET /api/chat/sessions':
-      return (await listSessions()).map((session) => ({ ...session, running: isRunning(session.id) }))
+      return (await listSessions()).map((session) => ({ ...session, running: isRunning(session.id), terminal: inTerminal(session.id) }))
     case 'GET /api/chat/messages': {
       const id = Number(q.get('session'))
-      return { session: await getSession(id), running: isRunning(id), messages: await listMessages(id) }
+      return { session: await getSession(id), running: isRunning(id), terminal: inTerminal(id), live: liveReply(id), messages: await listMessages(id) }
     }
-    case 'POST /api/chat/send': {
-      // Answers at once with the session; the reply itself arrives on the event stream.
-      let started
-      const ready = new Promise((resolve, reject) => {
-        started = { resolve, reject }
-      })
-      sendMessage({ sessionId: Number(body.session) || null, repoName: String(body.repo || ''), mode: String(body.mode || 'plan'), text: body.text }, (event) => {
-        if (event.type === 'start') started.resolve(event.session)
-        broadcast('chat', event)
-      }).catch((error) => started.reject(error))
-      return { session: await ready }
+    case 'POST /api/chat/terminal':
+      return openInTerminal(Number(body.session))
+    case 'POST /api/chat/send':
+      return { session: await startChat({ sessionId: Number(body.session) || null, repoName: String(body.repo || ''), mode: String(body.mode || 'plan'), text: body.text }) }
+    case 'GET /api/chat/pr': {
+      const session = await getSession(Number(q.get('session')))
+      return { pr: session ? chatPullRequest(session) : null }
     }
+    case 'POST /api/chat/pr':
+      return openPullRequest(Number(body.session), body.title)
+    case 'GET /api/env':
+      return envInfo(findRepo(q.get('repo')))
+    case 'GET /api/env/value': {
+      const repo = findRepo(q.get('repo'))
+      const cfg = await loadRepoConfig(repo.path)
+      const line = envLines(path.join(repo.path, cfg.envFile || '.env')).map((l) => l.match(ENV_LINE)).find((m) => m && m[1] === q.get('key'))
+      if (!line) throw new Error('No such key.')
+      return { value: envValue(line[2]) }
+    }
+    case 'POST /api/env':
+      return envSet(findRepo(body.repo), body.key, body.remove ? null : String(body.value ?? ''))
+    case 'POST /api/issue/close': {
+      // "Close as done" on a story the agent found already done.
+      const repo = findRepo(body.repo)
+      const number = Number(body.issue)
+      if (!Number.isInteger(number)) throw new Error('Bad issue number.')
+      await ghAsync(repo.path, ['issue', 'close', String(number), '--reason', 'completed', '--comment', 'Closed as already done, as the agent pipeline found.'])
+      await ghAsync(repo.path, ['issue', 'edit', String(number), '--remove-label', LABEL.done]).catch(() => {})
+      forget(repo)
+      return {}
+    }
+    case 'POST /api/setup/fix':
+      return fixSetup(findRepo(body.repo))
     case 'POST /api/chat/stop':
       stopMessage(Number(body.session))
       return {}
@@ -718,6 +1129,10 @@ async function api(req, url) {
       const session = await getSession(Number(body.session))
       if (!session) return {}
       if (isRunning(session.id)) throw new Error('Stop the agent first.')
+      if (inTerminal(session.id)) throw new Error('The chat is open in a terminal window. Close that first.')
+      // Its app runs from its worktree: stop that before the worktree goes.
+      const app = previewId(session.repo, null, session.id)
+      if (readPreview(app)) await deletePreview(app, 'its chat was deleted')
       removeWorktree(session)
       await deleteSession(session.id)
       return {}
@@ -772,12 +1187,25 @@ export function startServer({ port = 4317, open = true } = {}) {
     process.exit(1)
   })
   setInterval(pushState, 2000).unref()
+  // Chats answer in processes of their own: pick up the ones still answering from before a restart.
+  resumeChats((event) => broadcast('chat', event)).catch(() => {})
   // Previews of pull requests that were merged or closed (on GitHub too) are deleted.
   const sweep = () =>
     sweepPreviews(async (repo, n) => JSON.parse(await ghAsync(repo.path, ['pr', 'view', String(n), '--json', 'state'])).state)
       .then((gone) => gone.length && console.log(`Deleted previews of merged or closed pull requests: ${gone.join(', ')}`))
       .catch(() => {})
   setInterval(sweep, 5 * 60 * 1000).unref()
+  // Releases start only from the UI; this rereads their settings and tidies up after dead jobs.
+  let releaseBusy = false
+  const releases = () => {
+    if (releaseBusy) return
+    releaseBusy = true
+    releaseTick()
+      .catch((error) => console.error(`Release: ${error.message}`))
+      .finally(() => (releaseBusy = false))
+  }
+  setInterval(releases, 30_000).unref()
+  setTimeout(releases, 3_000).unref()
   setTimeout(sweep, 20_000).unref()
   // A comment line now and then keeps an idle stream from being dropped.
   setInterval(() => streams.forEach((res) => res.write(': ping\n\n')), 25_000).unref()

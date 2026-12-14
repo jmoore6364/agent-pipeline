@@ -2,8 +2,11 @@ import { AnimatePresence, motion } from 'motion/react'
 import { useId, useState } from 'react'
 import { Bar, BarChart, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts'
 import { post } from '../api.js'
-import { PHASES, attention, minutesSince, modelName, notable, parseLog, phaseOf, shortDay } from '../lib.js'
+import { PHASES, attention, minutesSince, modelName, notable, openChat, parseLog, phaseOf, shortDay } from '../lib.js'
 import { Button, ConfirmButton, Dot, Empty, ModelSelect, Panel, Stat, inputClass, usd } from '../ui.jsx'
+import Dependabot from './Dependabot.jsx'
+import Environment from './Environment.jsx'
+import Release from './Release.jsx'
 import { filterLessons, learnedFrom } from './Memory.jsx'
 import { AppsPanel, TryIt } from './Previews.jsx'
 import { ProposalCard, ScoutButton } from './Proposals.jsx'
@@ -113,6 +116,41 @@ function RaiseCaps({ settings, repo, work, fail, toast }) {
   )
 }
 
+/** The setup alert's buttons: the error itself, a code chat to fix it, and starting again. */
+function SetupFix({ repo, alert, start, fail }) {
+  const [busy, setBusy] = useState(false)
+  const fix = async () => {
+    setBusy(true)
+    try {
+      const { session } = await post('setup/fix', { repo: repo.name })
+      openChat(session)
+    } catch (error) {
+      fail(error)
+    }
+    setBusy(false)
+  }
+  return (
+    <div className="flex basis-full flex-col gap-3">
+      {alert.output && (
+        <details>
+          <summary className="cursor-pointer text-sm text-cyan">What it printed</summary>
+          <pre className="mt-2 max-h-72 overflow-auto rounded bg-[#0b1220] p-3 font-mono text-xs whitespace-pre-wrap text-dim">{alert.output}</pre>
+        </details>
+      )}
+      <div className="flex flex-wrap gap-2">
+        <Button tone="violet" shape="left" disabled={busy} onClick={fix}>
+          {busy ? 'Starting…' : 'Fix with an agent'}
+        </Button>
+        {repo.configFound && (
+          <Button tone="mint" shape="right" onClick={start}>
+            Start runner
+          </Button>
+        )}
+      </div>
+    </div>
+  )
+}
+
 function Alerts({ alerts, state, repo, fail, toast }) {
   if (alerts.length === 0) return null
   const merge = (number) => post('merge', { repo: repo.name, number }).catch(fail)
@@ -150,6 +188,7 @@ function Alerts({ alerts, state, repo, fail, toast }) {
                 Start runner
               </Button>
             )}
+            {a.action === 'setup' && <SetupFix repo={repo} alert={a} start={start} fail={fail} />}
             {a.action === 'queue' && (
               <a href="#queue" className="flex min-h-11 items-center text-sm font-semibold text-cyan">
                 Open the queue
@@ -279,22 +318,29 @@ export default function Bridge({ state, repo, fail, toast }) {
           ))}
         </Panel>
 
-        <Panel title="Pull requests" aside="opened by the pipeline" corner="rounded-[6px_6px_28px_6px]" className="flex-[2] basis-80">
-          {repo.prs.length === 0 && <Empty>No open pull requests from the pipeline.</Empty>}
+        <Panel title="Pull requests" aside="open, not drafts" corner="rounded-[6px_6px_28px_6px]" className="flex-[2] basis-80">
+          {repo.prs.length === 0 && <Empty>No open pull requests.</Empty>}
           {repo.prs.map((pr) => (
             <div key={pr.number} className="flex flex-col gap-2 rounded-md border border-line bg-raised p-3">
               <a href={pr.url} target="_blank" rel="noreferrer" className="text-[15px] font-semibold text-cyan">
                 #{pr.number} {pr.title}
               </a>
+              <span className="flex flex-wrap items-center gap-2 font-mono text-xs text-dim">
+                <span className="rounded border border-line px-1.5 py-0.5">
+                  into <span className="font-semibold text-cyan">{pr.into}</span>
+                </span>
+                {pr.pipeline ? 'from the pipeline' : 'opened outside the pipeline'} · {pr.branch}
+                {pr.fork ? ` · from a fork by ${pr.author}` : ''}
+              </span>
               <div className="flex flex-wrap gap-1.5">
                 <ConfirmButton tone="violet" shape="left" confirm="Press again to merge" onConfirm={() => merge(pr.number)}>
                   Merge
                 </ConfirmButton>
-                <TryIt state={state} repo={repo} pr={pr.number} fail={fail} toast={toast} />
+                {!pr.fork && <TryIt state={state} repo={repo} pr={pr.number} fail={fail} toast={toast} />}
               </div>
             </div>
           ))}
-          <p className="m-0 text-sm text-dim">While one is open, queued stories wait until it is merged or closed.</p>
+          <p className="m-0 text-sm text-dim">While one of the pipeline&apos;s own is open, queued stories wait until it is merged or closed.</p>
         </Panel>
       </div>
 
@@ -349,6 +395,10 @@ export default function Bridge({ state, repo, fail, toast }) {
           </a>
         </Panel>
       </div>
+
+      <Dependabot repo={repo} fail={fail} toast={toast} />
+      <Release repo={repo} fail={fail} toast={toast} />
+      <Environment repo={repo} fail={fail} toast={toast} />
     </>
   )
 }

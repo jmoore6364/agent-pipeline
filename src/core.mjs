@@ -120,6 +120,33 @@ export function killTree(pid) {
   else run('pkill', ['-TERM', '-P', String(pid)]), run('kill', ['-TERM', String(pid)])
 }
 
+/**
+ * Starts a long-running process that is no child of this one, and resolves to its pid.
+ * Detaching is not enough: stopping the UI server's process tree (taskkill /T, or
+ * Claude Code freeing memory) also kills detached children. A short-lived launcher
+ * starts the process and exits, so nothing links it to the server any more.
+ * With `errFile`, the process's stderr goes to that file, so a failure at launch can be read back.
+ */
+export function spawnUnlinked(command, commandArgs, { cwd, errFile } = {}) {
+  const launcher = `
+    const { spawn } = require('node:child_process')
+    const { openSync } = require('node:fs')
+    const [errFile, command, ...args] = JSON.parse(process.argv[1])
+    const stdio = errFile ? ['ignore', 'ignore', openSync(errFile, 'w')] : 'ignore'
+    const child = spawn(command, args, { cwd: process.cwd(), detached: true, stdio, windowsHide: true })
+    child.unref()
+    process.stdout.write(String(child.pid))`
+  return new Promise((resolve, reject) => {
+    const child = spawn(process.execPath, ['-e', launcher, JSON.stringify([errFile || '', command, ...commandArgs])], { cwd, windowsHide: true })
+    let out = ''
+    let err = ''
+    child.stdout.setEncoding('utf8').on('data', (chunk) => (out += chunk))
+    child.stderr.setEncoding('utf8').on('data', (chunk) => (err += chunk))
+    child.on('error', reject)
+    child.on('close', () => (Number(out) ? resolve(Number(out)) : reject(new Error(`Could not start ${command}: ${err.trim() || 'no pid'}`))))
+  })
+}
+
 // ---------------------------------------------------------------- settings
 
 export const DEFAULT_SETTINGS = {
@@ -362,6 +389,28 @@ export default {
   // envFile: '.env',
   // worktreeEnv: ({ env }) => ({ DATABASE_URL: env.DATABASE_URL.replace(/\\/[^/]+$/, '/scratch_db') }),
 
+  // Services the repo needs running, such as a database in Docker. Before any
+  // setup (stories, previews, chat apps) each \`check\` is run; if it fails, \`start\`
+  // is run and the check retried for up to a minute. Still down: the runner stops.
+  // services: [
+  //   { name: 'Postgres', check: 'docker exec my-postgres pg_isready', start: 'docker start my-postgres' }
+  // ],
+
+  // Releases, on demand from the Bridge's Release panel; nothing runs by itself.
+  // Run gate runs \`gate\` on this machine, in a clean worktree at the branch's
+  // head (<worktreeRoot>/gate, no env file unless gate.envFile), and posts the
+  // result to the commit as the status "agent-pipeline/gate". Deploy runs the
+  // steps only for a commit the gate passed (or one with the same files).
+  //   gate        the command, or { run, env, setup, envFile, timeoutMinutes }
+  //   deploy      steps: { name, workflow: 'deploy.yml', inputs } is dispatched
+  //               with gh and followed; { name, run: 'command' } runs here
+  //   production  the branch whose deploy asks for confirmation (default main)
+  // release: {
+  //   branches: ['dev', 'main'],
+  //   gate: 'npm test',
+  //   deploy: [{ name: 'Backend', workflow: 'deploy.yml' }],
+  // },
+
   // Run once in a fresh worktree before any agent starts.
   setup: ${list(s.setup)},
 
@@ -399,7 +448,7 @@ export default {
   // The repo's apps, for the UI's previews: "Try it" on a pull request runs them
   // from its branch in a worktree of its own, with the env file and setup above.
   // Each app is told its port in PORT and HOST, and these are filled in:
-  // {port}, {host}, {url}.
+  // {port}, {host}, {url}, and where the repo's other apps listen: {port:Name}, {url:Name}.
   //   run            the command that starts it and keeps running
   //   url            where to open it (default http://localhost:{port})
   //   ready          text its log prints once it is up (else: when the port answers)
@@ -407,6 +456,8 @@ export default {
   //   env            extra environment, e.g. { NEXTAUTH_URL: '{url}' }
   //   phone: true    also listen on your Wi-Fi and show a QR code for a phone
   //   kind: 'expo'   an Expo app: shows the exp:// QR code for Expo Go
+  //   kind: 'window' a desktop window (an OS in QEMU, say); with monitor: true, {port}
+  //                  is QEMU's monitor and the UI can show its screen and type into it
   // To have previews and Clean up drop scratch databases, add scratchDatabases:
   // { of(env) => name, list({ env, repoDir }) => names, drop({ env, repoDir }, name) }.
   apps: ${s.apps.length ? `[\n${s.apps.map(check).join(',\n')}\n  ]` : '[]'}
@@ -458,9 +509,33 @@ export function runnerPid(name) {
  */
 export async function loadRepoConfig(repoDir) {
   const file = path.join(repoDir, CONFIG_NAME)
-  if (!existsSync(file)) return { found: false, setup: [], checks: [], agentCommands: [], rules: [] }
+  if (!existsSync(file)) return { found: false, services: [], setup: [], checks: [], agentCommands: [], rules: [] }
   const mod = await import(`${pathToFileURL(file).href}?t=${Date.now()}`)
-  return { found: true, setup: [], checks: [], agentCommands: [], rules: [], ...mod.default }
+  return { found: true, services: [], setup: [], checks: [], agentCommands: [], rules: [], ...mod.default }
+}
+
+/**
+ * Makes sure the repo's services (a database in Docker, say) are up: runs each
+ * check, and when it fails runs the start command and checks again for up to a
+ * minute. Throws when one stays down. `say` gets a line for each start.
+ */
+export async function ensureServices(cfg, cwd, say = () => {}) {
+  for (const service of cfg.services || []) {
+    const name = service.name || service.check
+    const check = () => runAsync(service.check, [], { cwd, shell: true, timeoutMs: 30_000 })
+    if ((await check()).ok) continue
+    if (!service.start) throw new Error(`${name} is not running, and the config gives no start command for it.`)
+    say(`${name} is not running; starting it: ${service.start}`)
+    const started = await runAsync(service.start, [], { cwd, shell: true, timeoutMs: 5 * 60_000 })
+    if (!started.ok) throw new Error(`${name} is not running, and \`${service.start}\` failed:\n${String(started.out || '').trim().split('\n').slice(-15).join('\n')}`)
+    let last
+    for (const until = Date.now() + 60_000; Date.now() < until; await new Promise((r) => setTimeout(r, 2000))) {
+      last = await check()
+      if (last.ok) break
+    }
+    if (!last.ok) throw new Error(`${name} did not come up within a minute of \`${service.start}\`. \`${service.check}\` says:\n${String(last.out || '').trim().split('\n').slice(-15).join('\n')}`)
+    say(`${name} is up`)
+  }
 }
 
 // ---------------------------------------------------------------- GitHub
@@ -469,9 +544,11 @@ export const LABEL = {
   ready: 'agent:ready',
   running: 'agent:running',
   review: 'agent:review',
-  blocked: 'agent:blocked'
+  blocked: 'agent:blocked',
+  done: 'agent:done'
 }
 const LABEL_INFO = {
+  [LABEL.done]: ['5319E7', 'The agent found this story already done; close it or queue it again'],
   [LABEL.ready]: ['0E8A16', 'Queue this story for the agent pipeline'],
   [LABEL.running]: ['FBCA04', 'The agent pipeline is working on this story'],
   [LABEL.review]: ['1D76DB', 'The agent pipeline opened a pull request'],
@@ -484,6 +561,15 @@ export function ensureLabels(repoDir) {
   for (const [name, [color, description]] of Object.entries(LABEL_INFO)) {
     gh(repoDir, ['label', 'create', name, '--color', color, '--description', description, '--force'])
   }
+}
+
+/** `ensureLabels` without blocking, for the UI server. */
+export async function ensureLabelsAsync(repoDir) {
+  await Promise.all(
+    Object.entries(LABEL_INFO).map(([name, [color, description]]) =>
+      ghAsync(repoDir, ['label', 'create', name, '--color', color, '--description', description, '--force'])
+    )
+  )
 }
 
 /** Moves an issue to one pipeline label (or none), dropping the others. */
@@ -601,4 +687,22 @@ export function acceptanceCriteria(body) {
   return [...(body || '').matchAll(/^\s*- \[[ xX]\] (.+)$/gm)]
     .map((m) => m[1].trim())
     .filter((line) => !/^(#\d+|https:\/\/github\.com\/\S+\/issues\/\d+)$/.test(line)) // a reference to a sub-story is not a criterion
+}
+
+/** Whether an issue is a bug report, from its labels (names, or gh's { name } objects). */
+export const isBug = (labels) => (labels || []).some((l) => /^(type:\s*)?bug$/i.test(typeof l === 'string' ? l : l?.name))
+
+/**
+ * What a bug report is held to when it has no checklist of its own: the report
+ * already says what is wrong, so fixing that, provably, is the criterion.
+ */
+export const BUG_CRITERIA = [
+  'The problem this issue describes no longer happens, by fixing its cause rather than hiding the symptom.',
+  'A test reproduces the problem: it would fail without the fix and passes with it.'
+]
+
+/** A story's acceptance criteria: its checklist, or for a bug without one, BUG_CRITERIA. */
+export function storyCriteria(issue) {
+  const own = acceptanceCriteria(issue.body)
+  return own.length || !isBug(issue.labels) ? own : BUG_CRITERIA
 }

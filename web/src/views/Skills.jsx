@@ -400,6 +400,8 @@ function DraftEditor({ draft, state, repo, fail, toast, close }) {
   const tries = repo.skillRuns.filter((r) => r.skill === `draft:${draft.id}`)
   const editingRepo = draft.editing && !draft.editing.startsWith('shared:') ? draft.editing.slice(0, draft.editing.lastIndexOf(':')) : ''
   const editingShared = draft.editing?.startsWith('shared:')
+  const [change, setChange] = useState('')
+  const revising = draft.status === 'drafting'
 
   const saveDraft = () => post('skills', { action: 'update-draft', id: draft.id, draft: form, settings })
   const act = async (what, fn) => {
@@ -413,9 +415,44 @@ function DraftEditor({ draft, state, repo, fail, toast, close }) {
     setBusy('')
   }
 
+  const revise = () =>
+    act('revise', async () => {
+      await post('skills', { action: 'revise-draft', id: draft.id, request: change })
+      setChange('')
+    })
+
   return (
-    <div className="flex flex-col gap-5">
-      {draft.notes && <p className="m-0 rounded-md border border-cyan px-4 py-3 text-sm text-cyan">The builder says: {draft.notes}</p>}
+    <fieldset disabled={revising} className="m-0 flex min-w-0 flex-col gap-5 border-0 p-0">
+      {revising ? (
+        <p className="m-0 flex items-center gap-3 rounded-md border border-violet px-4 py-3 text-sm text-violet">
+          <Dot tone="cyan" pulse />
+          The builder is making your change: {draft.revise}
+        </p>
+      ) : (
+        draft.error && <p className="m-0 rounded-md border border-coral px-4 py-3 text-sm text-coral">{draft.error}</p>
+      )}
+      {!revising && draft.notes && <p className="m-0 rounded-md border border-cyan px-4 py-3 text-sm text-cyan">The builder says: {draft.notes}</p>}
+      <form
+        className="flex flex-col gap-2 rounded-md border border-violet p-4"
+        onSubmit={(e) => {
+          e.preventDefault()
+          if (change.trim()) revise()
+        }}
+      >
+        <Field label="Change it with a prompt" hint='The builder changes the draft as it stands, edits included, and keeps the rest. For example: "also check the frontend calls it", or "make it a gate that blocks".'>
+          <textarea
+            className={`${inputClass} min-h-20 py-2`}
+            value={change}
+            onChange={(e) => setChange(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter' && (e.ctrlKey || e.metaKey) && change.trim()) revise()
+            }}
+          />
+        </Field>
+        <Button type="submit" tone="violet" className="self-start" disabled={Boolean(busy) || !change.trim()}>
+          {busy === 'revise' ? 'Asking…' : 'Change it'}
+        </Button>
+      </form>
       <div className="grid grid-cols-[repeat(auto-fit,minmax(240px,1fr))] gap-4">
         <Field label="Name" hint="Lower case, digits and dashes. Also its label: skill:name.">
           <input className={inputClass} value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value.toLowerCase().replace(/[^a-z0-9-]/g, '-') })} />
@@ -480,7 +517,7 @@ function DraftEditor({ draft, state, repo, fail, toast, close }) {
           Discard
         </ConfirmButton>
       </div>
-    </div>
+    </fieldset>
   )
 }
 
@@ -505,13 +542,14 @@ function Builder({ state, repo, fail, toast, draftId, setDraftId }) {
     setBusy('')
   }
 
-  if (current?.status === 'ready') {
+  // A draft being changed stays open, so the change lands where the owner is looking.
+  if (current && (current.status === 'ready' || (current.status === 'drafting' && current.draft))) {
     return (
       <Panel title={current.editing ? `Editing ${current.draft.name}` : 'Draft'} aside={current.request?.slice(0, 120)}>
         <Button className="self-start" onClick={() => setDraftId(null)}>
           ← All drafts
         </Button>
-        <DraftEditor key={current.id} draft={current} state={state} repo={repo} fail={fail} toast={toast} close={() => setDraftId(null)} />
+        <DraftEditor key={`${current.id}:${current.status}:${current.revisions?.length || 0}`} draft={current} state={state} repo={repo} fail={fail} toast={toast} close={() => setDraftId(null)} />
       </Panel>
     )
   }
@@ -562,7 +600,7 @@ function Builder({ state, repo, fail, toast, draftId, setDraftId }) {
               <span className="font-mono text-xs text-dim">
                 {d.status === 'drafting' ? 'the builder is reading the repo…' : d.costUsd ? usd(d.costUsd) : ''} {when(d.createdAt)}
               </span>
-              {d.status === 'ready' && (
+              {(d.status === 'ready' || d.draft) && (
                 <Button tone="mint" onClick={() => setDraftId(d.id)}>
                   Open
                 </Button>

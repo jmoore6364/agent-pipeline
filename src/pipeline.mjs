@@ -39,15 +39,16 @@ import {
   LABEL_PREFIX, addOnBlock, appliesTo, fireEvent, getSkill, listSkills, newRun, recordSkill, skillText, spawnSkill, touches, updateRun
 } from './skills.mjs'
 import {
-  IDLE_HOURS, appLog, appsOf, dropWorktreeScratch, fill, freePort, lanAddress, portAnswers, previewDir, previewId, readPreview, updatePreview
+  IDLE_HOURS, appLog, appsOf, chatOf, dropWorktreeScratch, fill, freePort, lanAddress, portAnswers, previewDir, previewId, readPreview, updatePreview
 } from './apps.mjs'
+import { createHash } from 'node:crypto'
 import { spawn } from 'node:child_process'
 import { appendFileSync, createWriteStream, existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import path from 'node:path'
 import {
-  HOME, LABEL, MERGE_METHODS, MIN_STAGE_BUDGET, PIPELINE_BRANCH, acceptanceCriteria, addRepo, agentEnv, dailyStop,
-  ensureLabels, gh, killChildren, killTree, loadRepoConfig, mergePr, must, pidAlive, readJson, record, repoPaths, repos, run, runAsync, setLabel,
-  settings, spentToday, subStoryNumbers, tail, takeSlot, writeJson
+  HOME, LABEL, MERGE_METHODS, MIN_STAGE_BUDGET, PIPELINE_BRANCH, BUG_CRITERIA, acceptanceCriteria, addRepo, agentEnv, dailyStop,
+  ensureLabels, ensureServices, gh, killChildren, killTree, loadRepoConfig, mergePr, must, pidAlive, readJson, record, repoPaths, repos, run, runAsync, setLabel,
+  settings, spentToday, storyCriteria, subStoryNumbers, tail, takeSlot, writeJson
 } from './core.mjs'
 
 const MAX_FIX_ROUNDS = 2
@@ -59,6 +60,9 @@ const USAGE_LIMIT = /usage limit|rate.?limit|limit reached|hit your .{0,20}limit
 
 /** The story cannot go on; it is labelled blocked and the rest of the batch carries on. */
 class Blocked extends Error {}
+/** The implementer found the story already done: labelled agent:done for the owner to close, not blocked. */
+class AlreadyDone extends Blocked {}
+const ALREADY_DONE = /already (fully |been )?(implemented|done|in place|fixed|exists|present|handled|covered|on this branch|does)|nothing (left )?to (do|change|implement)|no (code )?change(s)? (is |are |was |were )?(needed|required|made)/i
 /** Stops the whole runner, not just the story: a spend cap or the plan's usage limit was reached. */
 class Halt extends Error {
   constructor(message, usageLimit = false) {
@@ -597,7 +601,13 @@ function ownerNotes(issue) {
 
 const storyBlock = (issue) => `# ${issue.number ? `Story #${issue.number}: ` : ''}${issue.title}
 
-${issue.body}${ownerNotes(issue)}`
+${issue.body}${bugCriteria(issue)}${ownerNotes(issue)}`
+
+/** A bug report without a checklist is held to the standard one, written out so every stage sees it. */
+const bugCriteria = (issue) =>
+  storyCriteria(issue) === BUG_CRITERIA
+    ? `\n\n## Acceptance criteria\nThis is a bug report without a checklist of its own, so it is held to these:\n${BUG_CRITERIA.map((c) => `- [ ] ${c}`).join('\n')}`
+    : ''
 
 const repoRules = () =>
   repo.cfg.rules.length ? `\n# Rules for this repository\n${repo.cfg.rules.map((r) => `- ${r}`).join('\n')}\n` : ''
@@ -823,7 +833,41 @@ function copyEnv(ctx) {
   writeFileSync(path.join(ctx.worktree, repo.cfg.envFile), text)
 }
 
+/** A setup step that kept failing; the batch turns it into a Halt when it fails on the base branch. */
+class SetupFailed extends Error {
+  constructor(command, out) {
+    super(`Setup step \`${command}\` failed 3 times:\n${tail(out, 30)}`)
+    this.command = command
+    this.out = out
+  }
+}
+
+// What stopped the runner before any agent could start (a setup step failing on the base
+// branch, a service that would not start), for the UI's alert and its Fix with an agent button.
+const setupFailureFile = () => path.join(repo.paths.dir, 'setup-failure.json')
+
+function recordSetupFailure(failure) {
+  writeFileSync(setupFailureFile(), JSON.stringify({ ...failure, at: new Date().toISOString() }, null, 2))
+}
+
+function clearSetupFailure() {
+  rmSync(setupFailureFile(), { force: true })
+}
+
+/** Starts the repo's services if they are down. One that stays down stops the runner. */
+async function services(ctx) {
+  try {
+    await ensureServices(repo.cfg, ctx.worktree || repo.dir, (line) => log(`${ctx.label} ${line}`))
+  } catch (error) {
+    // A preview only fails; the runner's alert is for the runner.
+    if (ctx.preview) throw error
+    recordSetupFailure({ kind: 'service', title: firstLine(error.message), output: error.message })
+    throw new Halt(`A service the repo needs is down: ${firstLine(error.message)}`)
+  }
+}
+
 async function setup(ctx) {
+  await services(ctx)
   for (const step of repo.cfg.setup) {
     const command = resolve(step, ctx)
     log(`${ctx.label} setup: ${command}`)
@@ -839,7 +883,7 @@ async function setup(ctx) {
         await sleep(30)
       }
     }
-    if (!result.ok) throw new Error(`Setup step \`${command}\` failed 3 times:\n${tail(result.out, 30)}`)
+    if (!result.ok) throw new SetupFailed(command, result.out)
   }
 }
 
@@ -1012,6 +1056,8 @@ async function build(ctx, plan, note, resumeWhy = null, firstPrompt = null) {
     if (round > 0) learn(ctx, report.lessons)
 
     if (!git(['status', '--porcelain'], ctx.worktree)) {
+      // Nothing to change because the work is already there (often a duplicate story): not a failure.
+      if (round === 0 && ALREADY_DONE.test(report.summary || '')) throw new AlreadyDone(`The implementer changed nothing. It said: ${report.summary}`)
       throw new Blocked(`The implementer changed nothing. It said: ${report.summary}`)
     }
 
@@ -1067,11 +1113,15 @@ function propose(ctx, followUps, kind) {
   }
 }
 
-/** Titles of the repo's open issues, so a proposal does not repeat one. Cached for a few minutes. */
+/**
+ * Titles of the repo's open issues and its latest closed ones, so a proposal does not repeat
+ * one, nor something already done (proposals that repeated closed stories became duplicates).
+ * Cached for a few minutes.
+ */
 let openTitlesCache = { at: 0, titles: [] }
 function readyAndOpenTitles() {
   if (Date.now() - openTitlesCache.at < 5 * 60 * 1000) return openTitlesCache.titles
-  const result = run('gh', ['issue', 'list', '--state', 'open', '--limit', '300', '--json', 'title', '-q', '.[].title'], { cwd: repo.dir })
+  const result = run('gh', ['issue', 'list', '--state', 'all', '--limit', '400', '--json', 'title', '-q', '.[].title'], { cwd: repo.dir })
   openTitlesCache = { at: Date.now(), titles: result.ok ? result.stdout.split(/\r?\n/).filter(Boolean) : [] }
   return openTitlesCache.titles
 }
@@ -1119,6 +1169,20 @@ function fail(ctx, error) {
     log(`${ctx.label} halted: ${firstLine(detail)}`)
     try {
       label(number, LABEL.ready)
+    } catch (inner) {
+      log(`could not update issue #${number}: ${inner.message}`)
+    }
+  } else if (error instanceof AlreadyDone && number) {
+    outcome = 'done'
+    log(`${ctx.label} already done: ${firstLine(detail)}`)
+    try {
+      label(number, LABEL.done)
+      comment(
+        number,
+        `The agent pipeline found nothing to change: this story looks already done.\n\n${detail}\n\n` +
+          `Close it as done (the queue has a button for it), or put \`${LABEL.ready}\` back on if something is still missing, ` +
+          `saying what in a comment.`
+      )
     } catch (inner) {
       log(`could not update issue #${number}: ${inner.message}`)
     }
@@ -1462,7 +1526,7 @@ ${batch.shared.review.criteria.map((c) => `- [${c.met ? 'x' : ' '}] ${c.criterio
   }
   if (left.length) {
     parts.push(`## Not in this pull request
-${left.map((s) => `- #${s.number} ${s.issue.title}: ${s.outcome === 'halted' ? 'back in the queue' : 'blocked, see the issue'}`).join('\n')}`)
+${left.map((s) => `- #${s.number} ${s.issue.title}: ${s.outcome === 'halted' ? 'back in the queue' : s.outcome === 'done' ? 'already done, see the issue' : 'blocked, see the issue'}`).join('\n')}`)
   }
   parts.push(`Built and checked locally by the agent pipeline in clean worktrees${solo ? '' : ', one per story; each story was checked again after it was combined with the others'}.
 Estimated usage: $${cost.toFixed(2)} at API prices
@@ -1545,8 +1609,8 @@ function ineligible(issue) {
   if (issue.author?.login !== repo.me) {
     return `This story was opened by @${issue.author?.login}, not @${repo.me}. The pipeline only runs the owner's stories.`
   }
-  if (acceptanceCriteria(issue.body).length === 0) {
-    return 'This story has no acceptance criteria checklist (`- [ ] ...`), so there is nothing to verify against.'
+  if (storyCriteria(issue).length === 0) {
+    return 'This story has no acceptance criteria checklist (`- [ ] ...`) and is not labelled bug, so there is nothing to verify against.'
   }
   return ''
 }
@@ -1609,7 +1673,16 @@ async function runBatch(issues, base, feature = null) {
       record(0, 1)
     }
     git(['fetch', 'origin', base])
-    await prepareWorktree(own, `origin/${base}`)
+    try {
+      await prepareWorktree(own, `origin/${base}`)
+    } catch (error) {
+      if (!(error instanceof SetupFailed)) throw error
+      // The base branch itself does not set up: no story can pass, and none is to blame.
+      // They go back in the queue and the runner stops until the base is fixed.
+      recordSetupFailure({ kind: 'setup', base, command: error.command, title: `Setup fails on ${base}: \`${error.command}\``, output: tail(error.out, 80) })
+      throw new Halt(`Setup fails on the base branch ${base}: \`${error.command}\`. The stories are back in the queue; fix the base branch (Fix with an agent on the Bridge), then start the runner.`)
+    }
+    clearSetupFailure()
     await baseline(own)
     if (!solo) {
       await planBatch(batch, own, stories)
@@ -1704,7 +1777,7 @@ Return at most 5 in followUps, the most valuable first. Each is one story: a sho
 why it matters to the user or the code, acceptance criteria a reviewer could check, and the
 files involved. Only what you have seen in the code; say nothing you have not checked.
 Skip anything already covered by the lists below.
-${list('Open issues', openTitles.slice(0, 150))}${list('Already proposed', known.filter((p) => p.status === 'open').map((p) => p.title))}${list('The owner dismissed these: do not propose them again', known.filter((p) => p.status === 'dismissed').map((p) => p.title))}${repoRules()}${recallBlock(repo.name, '')}`
+${list('Issues, open and closed (closed ones are done or decided)', openTitles.slice(0, 250))}${list('Already proposed', known.filter((p) => p.status === 'open').map((p) => p.title))}${list('The owner dismissed these: do not propose them again', known.filter((p) => p.status === 'dismissed').map((p) => p.title))}${repoRules()}${recallBlock(repo.name, '')}`
 }
 
 /** Runs the read-only scout on a fresh checkout of the base branch and keeps what it proposes. */
@@ -2049,10 +2122,12 @@ export async function runSkill(dir, { id, trigger = 'manual', input = {} }) {
  * (`agent-pipeline preview`), alive as long as the apps are. It stops them when
  * one exits, or when nobody has used them for IDLE_HOURS.
  */
-export async function runPreview(dir, { pr = null } = {}) {
+export async function runPreview(dir, { pr = null, chat = null } = {}) {
   standalone = true
   const base = await openRepo(dir)
-  const id = previewId(repo.name, pr)
+  if (chat) pr = null
+  const id = previewId(repo.name, pr, chat)
+  const label = `preview ${chat ? `chat ${chat}` : pr ? `#${pr}` : 'main'}`
   const now = () => new Date().toISOString()
   const set = (patch) => updatePreview(id, patch)
   const children = []
@@ -2079,9 +2154,10 @@ export async function runPreview(dir, { pr = null } = {}) {
     id,
     repo: repo.name,
     repoPath: repo.dir,
-    source: pr ? 'pr' : 'main',
+    source: chat ? 'chat' : pr ? 'pr' : 'main',
     pr: pr || null,
-    title: before.title || (pr ? `Pull request #${pr}` : 'The base branch'),
+    chat: chat || null,
+    title: before.title || (chat ? `Chat ${chat}` : pr ? `Pull request #${pr}` : 'The base branch'),
     startedAt: before.status === 'starting' && before.startedAt ? before.startedAt : now(),
     lastUsedAt: now(),
     readyAt: null,
@@ -2102,7 +2178,19 @@ export async function runPreview(dir, { pr = null } = {}) {
     // collide with a dev server you have running there or touch your data.
     let ref
     let head
-    if (pr) {
+    let worktree
+    let fresh
+    const previous = readPreview(id) || {}
+    if (chat) {
+      // A chat's app runs from the chat's own worktree, as the agent left it. It is
+      // set up again whenever what it installs from has changed.
+      const { session } = await chatOf(chat)
+      if (session.repo !== repo.name) throw new Error(`Chat ${chat} is about ${session.repo}, not ${repo.name}.`)
+      worktree = session.worktree
+      head = dependencyFingerprint(worktree)
+      fresh = previous.prepared !== head
+      set({ title: session.title || `Chat ${chat}`, branch: `chat/${chat}`, head })
+    } else if (pr) {
       set({ stage: 'reading the pull request' })
       const info = JSON.parse(gh(repo.dir, ['pr', 'view', String(pr), '--json', 'number,title,author,state,headRefOid,headRefName,url']))
       // Running a pull request runs its code on this computer: only your own.
@@ -2118,14 +2206,14 @@ export async function runPreview(dir, { pr = null } = {}) {
       ref = `origin/${base}`
       head = git(['rev-parse', ref])
     }
-    set({ head })
-    const worktree = path.join(repo.worktreeRoot, pr ? `preview-pr-${pr}` : 'preview-main')
-    const label = `preview ${pr ? `#${pr}` : 'main'}`
-    const previous = readPreview(id) || {}
-    const current = existsSync(worktree) && run('git', ['rev-parse', 'HEAD'], { cwd: worktree }).stdout?.trim()
-    // The same commit, already set up and prepared: start straight away.
-    const fresh = current !== head || previous.prepared !== head
-    if (fresh) {
+    if (!chat) {
+      set({ head })
+      worktree = path.join(repo.worktreeRoot, pr ? `preview-pr-${pr}` : 'preview-main')
+      const current = existsSync(worktree) && run('git', ['rev-parse', 'HEAD'], { cwd: worktree }).stdout?.trim()
+      // The same commit, already set up and prepared: start straight away.
+      fresh = current !== head || previous.prepared !== head
+    }
+    if (fresh && !chat) {
       set({ stage: 'making the worktree', prepared: null })
       // The old commit's scratch database goes with its worktree; the new one gets a fresh database.
       if (existsSync(worktree)) {
@@ -2143,8 +2231,11 @@ export async function runPreview(dir, { pr = null } = {}) {
     }
     set({ worktree })
     const cwd = worktree
-    const ctx = { worktree, label }
+    const ctx = { worktree, label, preview: true }
     copyEnv(ctx)
+    // The database and other services may have stopped since the preview was set up.
+    set({ stage: 'checking the services it needs' })
+    await services(ctx)
     if (fresh) {
       rmSync(path.join(previewDir(id), 'prepare.log'), { force: true })
       set({ stage: 'setting up (installing what it needs)' })
@@ -2156,16 +2247,30 @@ export async function runPreview(dir, { pr = null } = {}) {
         writeFileSync(path.join(previewDir(id), 'prepare.log'), `$ ${step}\n${result.out || ''}\n`, { flag: 'a' })
         if (!result.ok) throw new Error(`The prepare step \`${step}\` failed:\n${tail(result.out, 25)}`)
       }
-      set({ prepared: head })
+      // A chat's install changes what it is fingerprinted from (node_modules appears, a lockfile is rewritten).
+      set({ prepared: chat ? dependencyFingerprint(worktree) : head })
     }
 
     const lan = lanAddress()
     const taken = new Set()
     const started = []
+    // Every app's port is chosen before any starts, so each can be told where the
+    // others listen: {port:Backend} and {url:Backend} (a frontend its API, a backend
+    // the frontend's origin to allow).
+    const ports = []
+    const others = {}
     for (const app of apps) {
       const port = await freePort(taken)
+      ports.push(port)
+      others[`port:${app.name}`] = port
+      others[`url:${app.name}`] = fill(app.url, { port, host: 'localhost' })
+    }
+    for (const [index, app] of apps.entries()) {
+      const port = ports[index]
       const phone = app.phone && lan
-      const vars = { port, host: phone ? '0.0.0.0' : '127.0.0.1', repo: repo.dir, worktree: cwd }
+      // localhost, not 127.0.0.1: Next.js and its middleware (Clerk's, say) call the app back on
+      // localhost, and fail with "Failed to proxy" when it only listens on 127.0.0.1.
+      const vars = { ...others, port, host: phone ? '0.0.0.0' : 'localhost', repo: repo.dir, worktree: cwd }
       vars.url = fill(app.url, vars)
       vars.lanUrl = phone ? `http://${lan}:${port}` : ''
       const qr = app.kind === 'expo' ? (lan ? `exp://${lan}:${port}` : '') : vars.lanUrl
@@ -2177,9 +2282,10 @@ export async function runPreview(dir, { pr = null } = {}) {
       writeFileSync(logFile, `$ ${command}\n`)
       const out = createWriteStream(logFile, { flags: 'a' })
       set({ stage: `starting ${app.name}` })
-      const child = spawn(command, { cwd: app.cwd ? path.join(cwd, app.cwd) : cwd, env, shell: true, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] })
+      // A window app's window is the point, so it is not hidden.
+      const child = spawn(command, { cwd: app.cwd ? path.join(cwd, app.cwd) : cwd, env, shell: true, windowsHide: app.kind !== 'window', stdio: ['ignore', 'pipe', 'pipe'] })
       children.push(child)
-      const entry = { name: app.name, kind: app.kind, port, url: vars.url, lanUrl: vars.lanUrl, qr, phone: Boolean(app.phone), status: 'starting', command }
+      const entry = { name: app.name, kind: app.kind, port, url: vars.url, lanUrl: vars.lanUrl, qr, phone: Boolean(app.phone), monitor: app.monitor, status: 'starting', command }
       const ready = app.ready ? new RegExp(app.ready) : null
       Object.defineProperty(entry, 'waitsForLine', { value: Boolean(ready), enumerable: false })
       let seen = ''
@@ -2214,7 +2320,7 @@ export async function runPreview(dir, { pr = null } = {}) {
     }
     set({ status: 'running', stage: '', readyAt: now(), lastUsedAt: now() })
     publish()
-    log(`preview ${pr ? `#${pr}` : 'main'}: ${started.map((a) => `${a.name} on ${a.url}`).join(', ')}`)
+    log(`${label}: ${started.map((a) => (a.kind === 'window' ? `${a.name} in a window` : `${a.name} on ${a.url}`)).join(', ')}`)
 
     // Watch: an app that exits ends the preview; so does a long time without use.
     for (;;) {
@@ -2230,15 +2336,33 @@ export async function runPreview(dir, { pr = null } = {}) {
       const used = Math.max(lastLog, Date.parse(record.lastUsedAt) || 0, Date.parse(record.readyAt) || 0)
       if (Date.now() - used > IDLE_HOURS * 3600 * 1000) {
         end({ status: 'stopped', reason: `unused for ${IDLE_HOURS} hours` })
-        log(`preview ${pr ? `#${pr}` : 'main'}: stopped after ${IDLE_HOURS} hours unused`)
+        log(`${label}: stopped after ${IDLE_HOURS} hours unused`)
         break
       }
     }
   } catch (error) {
     end({ status: 'failed', error: error.message.slice(0, 4000) })
-    log(`preview ${pr ? `#${pr}` : 'main'}: did not start: ${firstLine(error.message)}`)
+    log(`${label}: did not start: ${firstLine(error.message)}`)
   }
   process.exit(0)
+}
+
+// What a worktree installs from. A chat's app is set up again when this changes.
+const DEPENDENCY_FILES = [
+  'package.json', 'package-lock.json', 'npm-shrinkwrap.json', 'pnpm-lock.yaml', 'yarn.lock', 'bun.lockb',
+  'go.mod', 'go.sum', 'Cargo.toml', 'Cargo.lock', 'requirements.txt', 'requirements-dev.txt', 'pyproject.toml',
+  'poetry.lock', 'uv.lock', 'Gemfile.lock', 'composer.lock'
+]
+
+function dependencyFingerprint(dir) {
+  const hash = createHash('sha1')
+  for (const name of DEPENDENCY_FILES) {
+    const file = path.join(dir, name)
+    if (existsSync(file)) hash.update(`${name}\0`).update(readFileSync(file)).update('\0')
+  }
+  // Without node_modules (say, removed by hand) a Node app needs installing whatever the files say.
+  if (existsSync(path.join(dir, 'package.json'))) hash.update(existsSync(path.join(dir, 'node_modules')) ? 'modules' : 'none')
+  return `deps-${hash.digest('hex').slice(0, 16)}`
 }
 
 /** Skills on a schedule, and `skill:<name>` labels on issues and pull requests. Called by a watching runner every minute. */
@@ -2405,7 +2529,7 @@ export async function runRepo(dir, { once = false, issue: single, dryRun = false
     const queue = single ? [issueByNumber(single)] : readyIssues()
     console.log(`${repo.name}: ${cfg.found ? `${cfg.checks.length} checks configured` : 'no config file, so no checks'}`)
     if (queue.length === 0) console.log(`No open issues labelled ${LABEL.ready}.`)
-    const line = (issue) => `#${issue.number} ${issue.title} (${acceptanceCriteria(issue.body).length} criteria)`
+    const line = (issue) => `#${issue.number} ${issue.title} (${storyCriteria(issue).length} criteria)`
     for (const issue of queue) {
       const tree = expandFeature(issue)
       if (!tree) console.log(line(issue))
@@ -2453,6 +2577,7 @@ export async function runRepo(dir, { once = false, issue: single, dryRun = false
 
   takeLock()
   rmSync(giveUpFile(), { force: true }) // a give-up only counts for a story waiting in this run
+  clearSetupFailure() // the owner has started it again: the next batch shows whether it is fixed
   setStatus({ pid: process.pid, repo: repo.name, state: 'idle', batch: null, work: [], running: [], note: '', startedAt: new Date().toISOString() })
   log(`runner started for ${repo.name}; agents bill ${s.useApiKey ? 'the API key' : `the Claude ${auth.subscriptionType || ''} subscription`}`)
   log(

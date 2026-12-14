@@ -3,6 +3,22 @@
 /** Chat output arrives on the one event stream; the chat screen listens here. */
 export const chatBus = new EventTarget()
 
+// A chat to show when the Agents view opens, set from elsewhere (Fix with an agent).
+let wantedChat = null
+
+/** Shows a chat in the Agents view, from any view. */
+export function openChat(id) {
+  wantedChat = id
+  chatBus.dispatchEvent(new CustomEvent('open', { detail: id }))
+  location.hash = 'agents'
+}
+
+export function takeWantedChat() {
+  const id = wantedChat
+  wantedChat = null
+  return id
+}
+
 export const PHASES = ['Plan', 'Build', 'Verify', 'Review', 'Merge']
 
 /** Which of the five phases a runner stage belongs to. */
@@ -52,9 +68,9 @@ export function notable(text) {
   if (/^scout: nothing new/.test(text)) return { tone: 'cyan', title: 'The scout found nothing new' }
   if (/^scout: (?!looking)/.test(text)) return { tone: 'amber', title: 'The scout stopped' }
   if (/^proposals: \d+ new/.test(text)) return { tone: 'cyan', title: 'New proposals for you' }
-  if (/^preview (#\d+|main): did not start/.test(text)) return { tone: 'coral', title: 'A preview did not start' }
-  if (/^preview (#\d+|main): .* on http/.test(text)) return { tone: 'mint', title: 'A preview is up' }
-  if (/^preview (#\d+|main): stopped after/.test(text)) return { tone: 'cyan', title: 'An unused preview was stopped' }
+  if (/^preview (#\d+|main|chat \d+): did not start/.test(text)) return { tone: 'coral', title: 'A preview did not start' }
+  if (/^preview (#\d+|main|chat \d+): .* on http/.test(text)) return { tone: 'mint', title: 'A preview is up' }
+  if (/^preview (#\d+|main|chat \d+): stopped after/.test(text)) return { tone: 'cyan', title: 'An unused preview was stopped' }
   if (/ memory: learned /.test(text)) return { tone: 'mint', title: 'Learned something about the repo' }
   if (/^runner started/.test(text)) return { tone: 'cyan', title: 'Runner started' }
   if (/ waiting for budget: /.test(text)) return { tone: 'coral', title: `${story || 'The shared work'} is waiting for a higher cap` }
@@ -110,7 +126,17 @@ export function attention(repo) {
     })
   }
 
-  if (!repo.runnerPid) {
+  const setup = repo.setupFailure
+  if (!repo.runnerPid && setup) {
+    alerts.push({
+      key: `${repo.name} setup ${setup.at}`,
+      tone: 'coral',
+      title: setup.kind === 'service' ? 'A service the repo needs is down' : 'Setup fails on the base branch',
+      text: `${setup.title}. No story was blamed: they are back in the queue. Fix it (an agent can), then start the runner.`,
+      output: setup.output,
+      action: 'setup'
+    })
+  } else if (!repo.runnerPid) {
     const end = lines[lines.length - 1]
     if (end && /Stopping|^stopped|before any agent/.test(end.text)) {
       const reason = [...lines].reverse().find((l) => !/^Stopping the runner/.test(l.text))
@@ -125,8 +151,10 @@ export function attention(repo) {
   }
 
   const queued = repo.issues.filter((i) => i.state === 'ready')
-  if (repo.prs.length && queued.length) {
-    const pr = repo.prs[0]
+  // Only the pipeline's own pull requests hold the queue.
+  const holding = repo.prs.filter((p) => p.pipeline)
+  if (holding.length && queued.length) {
+    const pr = holding[0]
     alerts.push({
       key: `${repo.name} hold #${pr.number}`,
       tone: 'amber',

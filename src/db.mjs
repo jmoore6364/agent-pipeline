@@ -28,6 +28,7 @@ async function open() {
   db = new sqlite.DatabaseSync(path.join(HOME, 'command.db'))
   db.exec(`
     PRAGMA journal_mode = WAL;
+    PRAGMA busy_timeout = 5000;
     CREATE TABLE IF NOT EXISTS sessions (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
       repo TEXT NOT NULL,
