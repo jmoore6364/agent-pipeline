@@ -437,8 +437,8 @@ export function agentBoxEnv(box, { giveBack }) {
   const file = path.join(DIR, `${box.name}${giveBack ? '' : '-read'}.json`)
   writeJson(file, { ...box, giveBack })
   const key = Object.keys(process.env).find((k) => k.toLowerCase() === 'path') || 'PATH'
-  // A command may wait for its turn, or for an image, longer than the two minutes Claude Code gives one by default.
-  return { AGENT_PIPELINE_BOX: file, BASH_DEFAULT_TIMEOUT_MS: '600000', [key]: `${SHIM_DIR}${path.delimiter}${process.env[key] || ''}` }
+  // Claude Code gives a command two minutes by default. One may wait its turn first, so five; a hung test should not cost more.
+  return { AGENT_PIPELINE_BOX: file, BASH_DEFAULT_TIMEOUT_MS: '300000', [key]: `${SHIM_DIR}${path.delimiter}${process.env[key] || ''}` }
 }
 
 /** The `box` command itself (`agent-pipeline box -- <command>`), as an agent runs it. Resolves to its exit code. */
