@@ -1,16 +1,34 @@
 #!/usr/bin/env node
 import { existsSync, writeFileSync } from 'node:fs'
 import path from 'node:path'
-import { CONFIG_NAME, HOME, addRepo, dailyStop, repos, runnerPid, settings, spentToday } from '../src/core.mjs'
+import { fileURLToPath } from 'node:url'
+import { CONFIG_NAME, HOME, addRepo, dailyStop, isWindows, repos, run, runnerPid, settings, spentToday, starterConfig } from '../src/core.mjs'
 
 const HELP = `agent-pipeline: label a GitHub story and agents take it from issue to pull request.
 
-  agent-pipeline ui [--port 4317] [--no-open]   open the local web UI
+  agent-pipeline ui [--port 4317] [--no-open]   start the local web UI in the background and open it; it
+                                                keeps running and restarts itself when the code changes
+        --foreground                            run it in this terminal instead (Ctrl+C stops it)
+  agent-pipeline ui-stop                        stop the background UI (chats, previews, runners go on)
+  agent-pipeline autostart [on | off]           start the background UI when you log in (Windows)
   agent-pipeline init [--repo <dir>]            write a starter ${CONFIG_NAME} and register the repo
   agent-pipeline run  [--repo <dir>]            watch the repo for stories labelled agent:ready
         --once                                  process what is labelled now, then exit
         --issue <n>                             run one story, labelled or not
         --dry-run                               show what would be picked up
+  agent-pipeline scout [--repo <dir>]           look over the repo for proposals now
+  agent-pipeline skill --id <skill> [--repo <dir>] [--input <text>]
+                                                run a skill now (ids: shared:<name> or owner/repo:<name>)
+  agent-pipeline preview [--repo <dir>] [--pr <n> | --chat <n>]
+                                                run the repo's apps from a pull request, a chat's
+                                                worktree or the base branch, until stopped
+  agent-pipeline app --chat <n> [--status | --stop] [--path /page ...]
+                                                (re)start a chat's app, wait for it, load its pages
+                                                and print the end of its logs (for chat agents)
+  agent-pipeline expect --line <regex> [--timeout 120] -- <command>
+                                                run a command that keeps running (an OS in QEMU, a
+                                                server) and pass once its output shows the line,
+                                                then stop it; for checks
   agent-pipeline status                         repos, runners and today's usage
 
 --repo defaults to the current directory. State lives in ${HOME}.`
@@ -21,76 +39,128 @@ const flag = (name) => args.includes(name)
 const option = (name) => (args.includes(name) ? args[args.indexOf(name) + 1] : undefined)
 const repoDir = path.resolve(option('--repo') || '.')
 
-const STARTER = `// Tells the agent pipeline how to work on this repository.
-// It is read from your main checkout, never from an agent's worktree, so agents
-// cannot change the checks they are held to.
-
-export default {
-  // Where story worktrees go. Default: ../<repo>-agents
-  // worktreeRoot: '../my-repo-agents',
-
-  // An untracked env file to copy into each worktree, and values to change in
-  // the copy so agents never touch your own data. \`env\` is the parsed file.
-  // envFile: '.env',
-  // worktreeEnv: ({ env }) => ({ DATABASE_URL: env.DATABASE_URL.replace(/\\/[^/]+$/, '/scratch_db') }),
-
-  // Run once in a fresh worktree before any agent starts.
-  setup: ['npm ci --no-audit --no-fund'],
-
-  // The gates. A story only becomes a pull request when all of them pass.
-  // Every check is first run on the base branch. If one fails there, the runner
-  // stops before any agent starts, unless the check has skipIfFailingOnBase.
-  // Checks run one at a time, so they can share a port or a test database.
-  //   skipIfFailingOnBase  skip the check if it already fails before the change
-  //   retries              run a failing check again this many times before an
-  //                        agent is asked to fix it (for suites that can be flaky)
-  //   needs                skip the check if the named one failed
-  //   noNewFindings        the command prints JSON; any object with a "key" is a
-  //                        finding, and the check fails if the change adds one
-  //   env                  extra environment, an object or ({ env, repoDir, worktree }) => object
-  //   run                  a string, or ({ env, repoDir, worktree }) => string
-  checks: [
-    { name: 'Lint', run: 'npm run lint', skipIfFailingOnBase: true },
-    { name: 'Build', run: 'npm run build' },
-    { name: 'Tests', run: 'npm test', needs: 'Build', retries: 1 }
-  ],
-
-  // Shell commands the implementing agent may run. Everything else is denied.
-  agentCommands: ['npm run lint*'],
-
-  // House rules added to every agent's instructions.
-  rules: [],
-
-  // How pull requests are merged, by the UI's Merge button or by autoMerge:
-  // 'squash' (default), 'merge' or 'rebase'.
-  // mergeMethod: 'squash',
-
-  // true: when every story of a batch passes, the pipeline waits for GitHub's
-  // checks and merges the pull request itself, then carries on with the queue.
-  // Nothing but the checks above and the review agent then stands between an
-  // agent and your base branch. Leave it off to merge every pull request yourself.
-  autoMerge: false
-}
-`
 
 try {
-  if (command === 'ui') {
+  if (command === 'ui' && flag('--foreground')) {
     const { startServer } = await import('../src/server.mjs')
     startServer({ port: Number(option('--port') || 4317), open: !flag('--no-open') })
+  } else if (command === 'ui') {
+    // In the background, kept running and restarted when the pipeline's code changes.
+    const { UI_LOG, startBackground } = await import('../src/supervise.mjs')
+    const ui = await startBackground({ port: Number(option('--port') || 4317) })
+    if (ui.taken) console.log(`A UI started in a terminal already answers at ${ui.url}. Keep using it; when it is closed, the background one takes over.`)
+    else console.log(`${ui.already ? 'The UI is already running' : 'The UI is running'} at ${ui.url}, in the background.\nIt restarts by itself when the pipeline's code changes. Stop it with: agent-pipeline ui-stop  (log: ${UI_LOG})`)
+    if (!flag('--no-open')) {
+      if (isWindows) run('cmd', ['/c', 'start', '', ui.url])
+      else run(process.platform === 'darwin' ? 'open' : 'xdg-open', [ui.url])
+    }
+    process.exit(0)
+  } else if (command === 'ui-stop') {
+    const { stopBackground } = await import('../src/supervise.mjs')
+    console.log(stopBackground() ? 'Stopped the UI. Chats, previews and runners go on.' : 'The UI was not running in the background.')
+    process.exit(0)
+  } else if (command === 'supervise') {
+    // Started by `ui`: keeps the server running. Not for typing by hand.
+    const { supervise } = await import('../src/supervise.mjs')
+    await supervise({ port: Number(option('--port') || 4317), after: Number(option('--after')) || null })
+  } else if (command === 'autostart') {
+    const { autostart, autostartOn } = await import('../src/supervise.mjs')
+    const which = args[1]
+    if (which === 'on' || which === 'off') {
+      const file = autostart(which === 'on', { port: Number(option('--port') || 4317) })
+      console.log(which === 'on' ? `The UI now starts in the background when you log in (${file}).` : 'The UI no longer starts when you log in.')
+    } else console.log(autostartOn() ? 'The UI starts when you log in. Turn it off with: agent-pipeline autostart off' : 'The UI does not start when you log in. Turn it on with: agent-pipeline autostart on')
+    process.exit(0)
   } else if (command === 'run') {
     const { runRepo } = await import('../src/pipeline.mjs')
     await runRepo(repoDir, { once: flag('--once'), issue: option('--issue'), dryRun: flag('--dry-run') })
+    process.exit(0)
+  } else if (command === 'scout') {
+    const { scoutRepo } = await import('../src/pipeline.mjs')
+    await scoutRepo(repoDir)
+    process.exit(0)
+  } else if (command === 'skill') {
+    const { runSkill } = await import('../src/pipeline.mjs')
+    const raw = option('--input')
+    let input = {}
+    if (raw) {
+      // The UI and the runner pass JSON in base64; a person types plain words.
+      try {
+        input = JSON.parse(Buffer.from(raw, 'base64').toString('utf8'))
+      } catch {
+        input = { text: raw }
+      }
+      if (typeof input !== 'object' || !input) input = { text: raw }
+    }
+    await runSkill(repoDir, { id: option('--id'), trigger: option('--trigger') || 'manual', input })
+    process.exit(0)
+  } else if (command === 'preview') {
+    const { runPreview } = await import('../src/pipeline.mjs')
+    const pr = option('--pr') ? Number(option('--pr')) : null
+    const chat = option('--chat') ? Number(option('--chat')) : null
+    try {
+      await runPreview(repoDir, { pr, chat })
+    } catch (error) {
+      // It failed before it could keep its own record (an unregistered repo, say).
+      const { previewId, updatePreview } = await import('../src/apps.mjs')
+      const { addRepo: register } = await import('../src/core.mjs')
+      updatePreview(previewId(register(repoDir).name, pr, chat), { status: 'failed', stage: '', pid: null, error: error.message.slice(0, 4000) })
+      throw error
+    }
+    process.exit(0)
+  } else if (command === 'app') {
+    // For a chat's agent: run the chat's app from its worktree and report how it went.
+    const { chatApp } = await import('../src/apps.mjs')
+    const chat = Number(option('--chat'))
+    if (!chat) throw new Error('Name the chat: agent-pipeline app --chat <n>')
+    // Git Bash on Windows turns `/activities` into `C:/Program Files/Git/activities`: undo that.
+    const paths = args
+      .flatMap((a, i) => (a === '--path' && args[i + 1] ? [args[i + 1]] : []))
+      .map((p) => p.replace(/^[A-Za-z]:[\\/](?:.*?[\\/])?Git(?=[\\/])/i, '').replace(/\\/g, '/'))
+    const ok = await chatApp(fileURLToPath(import.meta.url), chat, { stop: flag('--stop'), status: flag('--status'), paths })
+    process.exit(ok ? 0 : 1)
+  } else if (command === 'expect') {
+    // For checks: run a command that does not end by itself (an OS in QEMU, a server),
+    // pass once its output shows a line, then stop it.
+    const at = args.indexOf('--')
+    const line = option('--line')
+    if (!line || at < 0 || at === args.length - 1) throw new Error('Usage: agent-pipeline expect --line <text or regex> [--timeout <seconds>] -- <command>')
+    const { expectLine } = await import('../src/expect.mjs')
+    const ok = await expectLine(args.slice(at + 1).join(' '), new RegExp(line), Number(option('--timeout')) || 120)
+    process.exit(ok ? 0 : 1)
+  } else if (command === 'chat-run') {
+    // Started by the UI: answers a chat's latest message in a process of its own.
+    const { runChat } = await import('../src/chat.mjs')
+    await runChat(Number(option('--session')), option('--mode') || 'plan')
+    process.exit(0)
+  } else if (command === 'release-run') {
+    // Started by the UI: one gate or deploy job, in a process of its own.
+    const { runJob } = await import('../src/release.mjs')
+    await runJob(repoDir, option('--job'))
+    process.exit(0)
+  } else if (command === 'skill-draft') {
+    const core = await import('../src/core.mjs')
+    const { buildDraft } = await import('../src/skills.mjs')
+    await buildDraft(option('--id'), { ...core, repoList: core.repos() })
     process.exit(0)
   } else if (command === 'init') {
     const repo = addRepo(repoDir)
     const file = path.join(repo.path, CONFIG_NAME)
     if (existsSync(file)) console.log(`${file} already exists; left as it is.`)
     else {
-      writeFileSync(file, STARTER)
-      console.log(`Wrote ${file}. Edit the setup and checks to match this repo.`)
+      const starter = starterConfig(repo.path)
+      writeFileSync(file, starter.text)
+      console.log(
+        starter.kind
+          ? `Wrote ${file} for a ${starter.kind} repo. Check that its setup and checks pass on your base branch.`
+          : `Wrote ${file}. No language was recognised, so add the checks yourself.`
+      )
     }
     console.log(`Registered ${repo.name}.`)
   } else if (command === 'status') {
+    const { uiStatus } = await import('../src/supervise.mjs')
+    const ui = uiStatus()
+    console.log(ui ? `UI: running in the background at ${ui.url} (since ${ui.since})` : 'UI: not running in the background (start it with: agent-pipeline ui)')
     const day = spentToday()
     const s = settings()
     console.log(
