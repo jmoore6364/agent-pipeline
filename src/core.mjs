@@ -432,6 +432,18 @@ export default {
   // Shell commands the implementing agent may run. Everything else is denied.
   agentCommands: ${list(s.agentCommands)},
 
+  // Run setup, checks and the agents' commands in a Docker container instead of
+  // on this machine, with no network except package registries during setup. Try
+  // it first: agent-pipeline box-try --image <image>
+  //   image           what the commands need: 'node:22-bookworm', 'golang:1.24-bookworm'
+  //   memoryGb, cpus  the most one command may use (2 and 2)
+  //   busy            boxes that may work at the same time (2)
+  //   env             values the commands need, an object or a function like a
+  //                   check's env. The env file does not go in: give test values
+  //   registries      more hosts setup may download from
+  //   installScripts  true: let npm packages run their install scripts
+  // box: { image: 'node:22-bookworm' },
+
   // House rules added to every agent's instructions.
   rules: ${list(s.rules)},
 

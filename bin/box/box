@@ -1,0 +1,5 @@
+#!/bin/sh
+# What a boxed agent runs: `box go test ./...` runs `go test ./...` in its box.
+# Git Bash would turn arguments like /path into Windows paths; they are for Linux.
+here=$(cd "$(dirname "$0")" && { pwd -W 2>/dev/null || pwd; })
+MSYS_NO_PATHCONV=1 MSYS2_ARG_CONV_EXCL='*' exec node "$here/../agent-pipeline.mjs" box -- "$@"

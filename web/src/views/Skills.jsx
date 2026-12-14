@@ -81,6 +81,9 @@ export function SkillSettings({ value, onChange, skills, state, name, shared }) 
         <Field label="Commands it may run" hint="One per line, like npm test*. Everything else is denied.">
           <textarea className={`${inputClass} min-h-20 py-2`} value={lines('commands')} onChange={(e) => fromLines('commands', e.target.value)} />
         </Field>
+        <Field label="Tools it needs" hint="One per line, with an exact version, like npm:eslint@9.17.0. Only for repos that run in a box.">
+          <textarea className={`${inputClass} min-h-20 py-2`} value={lines('tools')} onChange={(e) => fromLines('tools', e.target.value)} />
+        </Field>
       </div>
 
       <fieldset className="m-0 flex flex-col gap-3 rounded-md border border-line p-4">

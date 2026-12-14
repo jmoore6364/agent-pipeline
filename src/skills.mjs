@@ -14,6 +14,7 @@ import { randomBytes } from 'node:crypto'
 import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { parseTool } from './box.mjs'
 import { HOME, pidAlive, readJson, repoPaths, settings, spawnUnlinked, today, writeJson } from './core.mjs'
 
 const HERE = path.dirname(fileURLToPath(import.meta.url))
@@ -43,6 +44,7 @@ export const DEFAULT_SKILL_SETTINGS = {
   enabled: true,
   mode: 'read', // read: it reports; edit: it changes code, and the change goes through the checks and review to a pull request
   commands: [], // shell commands it may run, like a repo's agentCommands
+  tools: [], // programs its box needs, with exact versions (npm:eslint@9.17.0); only used in repos with a `box`
   capUsd: 5, // cap for one run
   model: '', // empty: the pipeline's model
   outputs: [], // besides its report: proposals, lessons, a comment on the issue or pull request it ran on
@@ -141,6 +143,10 @@ export function cleanSettings(patch, base = DEFAULT_SKILL_SETTINGS) {
   if (patch.model !== undefined) next.model = String(patch.model).trim()
   if (patch.label !== undefined) next.label = Boolean(patch.label)
   if (patch.commands !== undefined) next.commands = list(patch.commands)
+  if (patch.tools !== undefined) {
+    next.tools = list(patch.tools)
+    next.tools.forEach(parseTool)
+  }
   if (patch.paths !== undefined) next.paths = list(patch.paths)
   if (patch.repos !== undefined) next.repos = list(patch.repos)
   if (patch.outputs !== undefined) next.outputs = list(patch.outputs).filter((o) => OUTPUTS.includes(o))
@@ -479,6 +485,7 @@ const SETTINGS_GUIDE = `# How the pipeline runs skills
 - mode "edit": the agent changes code in a worktree; the change goes through the repo's
   checks and a review agent, then becomes a pull request.
 - commands: shell commands it may run (e.g. "npm test*"); everything else is denied.
+  It cannot install anything: say in the instructions if it needs a program the repo lacks.
 - events: after-checks (inside a story, after its checks pass, before review; with gate
   "block" a fail sends the story back to be fixed, "advisory" only says what it would
   block), pr-opened, pr-merged, story-blocked.

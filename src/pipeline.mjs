@@ -50,6 +50,7 @@ import {
   ensureLabels, ensureServices, gh, killChildren, killTree, loadRepoConfig, mergePr, must, pidAlive, readJson, record, repoPaths, repos, run, runAsync, setLabel,
   settings, spentToday, storyCriteria, subStoryNumbers, tail, takeSlot, writeJson
 } from './core.mjs'
+import { AGENT_ARGS, agentBoxEnv, boxSettings, boxed, killBoxes, makeBox, needDocker, removeBox, runInBox } from './box.mjs'
 
 const MAX_FIX_ROUNDS = 2
 const MAX_REBUILDS = 1 // times a story is rebuilt because it did not combine with the batch
@@ -153,7 +154,12 @@ function setWork(ctx, patch) {
 
 const stageNow = (ctx, stage) => setWork(ctx, { stage, stageStartedAt: new Date().toISOString() })
 
-const git = (gitArgs, cwd = repo.dir) => must('git', gitArgs, { cwd })
+/**
+ * For a repo with a box, git runs no hooks: they can live in the worktree (husky),
+ * where an agent may have changed them, and they would run on this computer.
+ */
+const noHooks = () => (repo.cfg.box ? ['-c', 'core.hooksPath=/dev/null'] : [])
+const git = (gitArgs, cwd = repo.dir) => must('git', [...noHooks(), ...gitArgs], { cwd })
 const comment = (number, body) => gh(repo.dir, ['issue', 'comment', String(number), '--body-file', '-'], { input: body })
 
 /** Moves a story to a pipeline label. The status keeps the list a stopped runner has to put back in the queue. */
@@ -403,10 +409,30 @@ const writeAllowed = (ctx = {}) =>
   [
     'Read', 'Edit', 'Write', 'Glob', 'Grep',
     'Bash(git diff *)', 'Bash(git status *)', 'Bash(git log *)', 'Bash(git mv *)', 'Bash(git rm *)',
-    ...[...repo.cfg.agentCommands, ...(ctx.commands || [])].map((pattern) => `Bash(${pattern})`)
+    ...runnable([...repo.cfg.agentCommands, ...(ctx.commands || [])]).map((pattern) => `Bash(${pattern})`)
   ].join(',')
-const readAllowed = (commands = []) => [READ_ONLY_ALLOWED, ...commands.map((pattern) => `Bash(${pattern})`)].join(',')
+const readAllowed = (commands = []) => [READ_ONLY_ALLOWED, ...runnable(commands).map((pattern) => `Bash(${pattern})`)].join(',')
 const READ_ONLY = { tools: READ_ONLY_TOOLS, allowed: READ_ONLY_ALLOWED }
+
+// ---------------------------------------------------------------- the box
+
+/** The commands an agent may run, as it has to type them: through `box` in a repo that has one. */
+const runnable = (commands) => (repo.cfg.box ? boxed(commands) : commands)
+
+/** The worktree's box, or null. A preview is started by a person and needs its ports, so it stays outside. */
+const boxOf = (ctx, tools = ctx.tools || []) =>
+  repo.cfg.box && !ctx.preview ? makeBox(repo.cfg, ctx.worktree, { env: resolve(repo.cfg.box.env, ctx) || {}, tools }) : null
+
+/** What an agent that runs commands has to know about its box. */
+const boxNote = (commands) =>
+  repo.cfg.box && commands.length
+    ? `
+- Those commands run in a Linux container that gets a copy of this worktree. Type \`box\` in
+  front, as listed, also where other instructions leave it out. Files a command changes are
+  copied back here. The container has no network and cannot install packages. If the work
+  needs a package the project does not have, do not work around it: do the rest, and add
+  "Needs package: <name>, because <why>" to notDone (or to your summary).`
+    : ''
 
 /** Waits for one of the `maxAgents` slots, which all repos share. */
 async function agentSlot(ctx, stage) {
@@ -479,7 +505,7 @@ const CARRY_ON = `You were stopped part way through by a spending limit, and it 
 Carry on with the same task from where you stopped. Do not start again. When you are done,
 give your final answer in the required format.`
 
-async function agent(ctx, name, prompt, { schema, tools, allowed, resume, usedThisStage = 0, capUsd = Infinity, noWait = false, model: chosen = '', addDirs = [] }) {
+async function agent(ctx, name, prompt, { schema, tools, allowed, resume, usedThisStage = 0, capUsd = Infinity, noWait = false, model: chosen = '', addDirs = [], boxTools }) {
   const stage = `${ctx.prefix}${name}`
   // A skill run has one cap for all its stages, and nobody waits on it for a higher one.
   if (ctx.capUsd !== undefined) {
@@ -519,6 +545,13 @@ async function agent(ctx, name, prompt, { schema, tools, allowed, resume, usedTh
     const model = chosen || repo.cfg.models?.[role] || s[`${role}Model`] || repo.cfg.model || s.model
     if (model) cliArgs.push('--model', model)
     for (const dir of addDirs) cliArgs.push('--add-dir', dir)
+    const box = boxOf(ctx, boxTools)
+    if (box) {
+      cliArgs.push(...AGENT_ARGS)
+      // Restricted mode does not load the repo's own instructions, so hand them over.
+      const notes = path.join(ctx.worktree, 'CLAUDE.md')
+      if (existsSync(notes)) cliArgs.push('--append-system-prompt-file', notes)
+    }
     if (resume) cliArgs.push('--resume', resume)
 
     log(`${ctx.label} ${stage}`)
@@ -529,6 +562,7 @@ async function agent(ctx, name, prompt, { schema, tools, allowed, resume, usedTh
       cwd: ctx.worktree,
       input: prompt,
       baseEnv: agentEnv(),
+      env: box && allowed.includes('Bash(box ') ? agentBoxEnv(box, { giveBack: tools === WRITE_TOOLS }) : {},
       timeoutMs: 60 * 60 * 1000
     })
     writeFileSync(path.join(ctx.runDir, `${stage}.raw.json`), result.stdout || result.out)
@@ -584,8 +618,8 @@ async function agent(ctx, name, prompt, { schema, tools, allowed, resume, usedTh
   const part = name.match(/^(.*)-part(\d+)$/)
   const next = part ? `${part[1]}-part${Number(part[2]) + 1}` : `${name}-part2`
   return cutOff.sessionId
-    ? agent(ctx, next, CARRY_ON, { schema, tools, allowed, resume: cutOff.sessionId, usedThisStage: used, model: chosen, addDirs })
-    : agent(ctx, next, prompt, { schema, tools, allowed, resume, usedThisStage: used, model: chosen, addDirs })
+    ? agent(ctx, next, CARRY_ON, { schema, tools, allowed, resume: cutOff.sessionId, usedThisStage: used, model: chosen, addDirs, boxTools })
+    : agent(ctx, next, prompt, { schema, tools, allowed, resume, usedThisStage: used, model: chosen, addDirs, boxTools })
 }
 
 // ---------------------------------------------------------------- prompts
@@ -686,7 +720,7 @@ ${repoRules()}${recallBlock(repo.name, `${issue.title} ${issue.body}`)}${addOnBl
 
 function implementPrompt(issue, plan, note) {
   const commands = repo.cfg.agentCommands.length
-    ? `You may run these commands: ${repo.cfg.agentCommands.map((c) => `\`${c}\``).join(', ')}.`
+    ? `You may run these commands: ${runnable(repo.cfg.agentCommands).map((c) => `\`${c}\``).join(', ')}.`
     : 'You cannot run project commands.'
   return `You are implementing one user story in this repository. You are in a git worktree on a
 branch made for this work.
@@ -702,7 +736,7 @@ ${JSON.stringify(plan, null, 2)}
   the story notes point at before writing new ones.
 - Add or extend tests for new or changed behaviour.
 - ${commands} Other commands are denied. The pipeline runs the full checks after you
-  (${repo.cfg.checks.map((c) => c.name).join(', ') || 'none configured'}) and sends you any failures.
+  (${repo.cfg.checks.map((c) => c.name).join(', ') || 'none configured'}) and sends you any failures.${boxNote(repo.cfg.agentCommands)}
 - Do not commit, push, or touch files outside this directory.
 ${repoRules()}${recallBlock(repo.name, `${issue.title} ${issue.body} ${plan.summary || ''}`, (plan.files || []).map((f) => f.path))}${addOnBlock(repo, 'implement', plan.files ? plan.files.map((f) => f.path) : undefined)}
 Return, for every acceptance criterion, whether it is done and how. Be accurate: an
@@ -795,6 +829,7 @@ const slug = (title) =>
   title.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 40)
 
 function removeWorktree(dir) {
+  if (repo.cfg.box) removeBox(dir)
   if (!existsSync(dir)) return
   if (!run('git', ['worktree', 'remove', '--force', dir], { cwd: repo.dir }).ok) {
     rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 500 })
@@ -857,6 +892,7 @@ function clearSetupFailure() {
 /** Starts the repo's services if they are down. One that stays down stops the runner. */
 async function services(ctx) {
   try {
+    if (boxOf(ctx)) await needDocker()
     await ensureServices(repo.cfg, ctx.worktree || repo.dir, (line) => log(`${ctx.label} ${line}`))
   } catch (error) {
     // A preview only fails; the runner's alert is for the runner.
@@ -876,7 +912,10 @@ async function setup(ctx) {
     let result
     for (let attempt = 1; attempt <= 3; attempt++) {
       if (halt) throw halt
-      result = await runAsync(command, [], { cwd: ctx.worktree, shell: true, timeoutMs: 20 * 60 * 1000 })
+      const box = boxOf(ctx)
+      result = box
+        ? await runInBox(box, command, { install: true })
+        : await runAsync(command, [], { cwd: ctx.worktree, shell: true, timeoutMs: 20 * 60 * 1000 })
       if (result.ok) break
       if (attempt < 3) {
         log(`${ctx.label} setup step failed; trying it again in 30 seconds`)
@@ -907,7 +946,7 @@ async function prepareWorktree(ctx, from) {
 
 function commit(ctx, subject, body) {
   git(['add', '-A'], ctx.worktree)
-  must('git', ['commit', '-F', '-'], {
+  must('git', [...noHooks(), 'commit', '-F', '-'], {
     cwd: ctx.worktree,
     input: `${subject}\n\n${body}\n\nCo-Authored-By: Claude <noreply@anthropic.com>\n`
   })
@@ -923,12 +962,12 @@ function commit(ctx, subject, body) {
 async function runCheck(ctx, check, kind) {
   const file = `${kind}-${check.name.replace(/[^A-Za-z0-9]+/g, '-')}`
   for (let attempt = 0; ; attempt++) {
-    const result = await runAsync(resolve(check.run, ctx), [], {
-      cwd: ctx.worktree,
-      shell: true,
-      env: resolve(check.env, ctx) || {},
-      timeoutMs: (check.timeoutMinutes || 20) * 60 * 1000
-    })
+    const env = resolve(check.env, ctx) || {}
+    const timeoutMs = (check.timeoutMinutes || 20) * 60 * 1000
+    const box = boxOf(ctx)
+    const result = box
+      ? await runInBox(box, resolve(check.run, ctx), { env, timeoutMs })
+      : await runAsync(resolve(check.run, ctx), [], { cwd: ctx.worktree, shell: true, env, timeoutMs })
     writeFileSync(path.join(ctx.runDir, `${file}${attempt ? `-run-${attempt + 1}` : ''}.log`), result.out)
     result.flaky = result.ok && attempt > 0
     if (result.ok || check.noNewFindings || attempt >= (check.retries || 0)) return result
@@ -1054,6 +1093,7 @@ async function build(ctx, plan, note, resumeWhy = null, firstPrompt = null) {
     const report = result.output
     session = result.sessionId
     if (round > 0) learn(ctx, report.lessons)
+    for (const line of report.notDone || []) if (/^needs package:/i.test(line)) log(`${ctx.label} ${line}`)
 
     if (!git(['status', '--porcelain'], ctx.worktree)) {
       // Nothing to change because the work is already there (often a duplicate story): not a failure.
@@ -1203,6 +1243,7 @@ function fail(ctx, error) {
     }
   }
   writeSummary(ctx, outcome, detail)
+  if (repo.cfg.box) removeBox(ctx.worktree) // a blocked story keeps its worktree; its next try gets a new box
   setWork(ctx, null)
   return outcome
 }
@@ -1222,7 +1263,7 @@ async function saveWip(ctx, why) {
     await gitLock(() => {
       if (!git(['status', '--porcelain'], ctx.worktree)) return
       git(['add', '-A'], ctx.worktree)
-      must('git', ['commit', '-m', `Unfinished: ${ctx.issue.title} (#${ctx.issue.number})`], { cwd: ctx.worktree })
+      must('git', [...noHooks(), 'commit', '-m', `Unfinished: ${ctx.issue.title} (#${ctx.issue.number})`], { cwd: ctx.worktree })
       git(['branch', '-f', wipBranch(ctx), 'HEAD'], ctx.worktree)
       // Leave the worktree as it was, with the changes uncommitted, for a person to look at.
       git(['reset', '--mixed', 'HEAD~1'], ctx.worktree)
@@ -1276,7 +1317,7 @@ async function land(ctx, batch, report) {
     // Other stories were merged since this one was cut. What passed alone has to pass with them.
     log(`${ctx.label} combining with the batch`)
     stageNow(ctx, 'combine')
-    const merge = await gitLock(() => run('git', ['merge', '--no-edit', batch.branch], { cwd: ctx.worktree }))
+    const merge = await gitLock(() => run('git', [...noHooks(), 'merge', '--no-edit', batch.branch], { cwd: ctx.worktree }))
     if (!merge.ok) {
       run('git', ['merge', '--abort'], { cwd: ctx.worktree })
       return `it conflicts with work merged earlier in the batch.\n\n\`\`\`\n${tail(merge.out, 15)}\n\`\`\``
@@ -1897,6 +1938,7 @@ async function runGates(ctx, round) {
         allowed: readAllowed(skill.settings.commands),
         model: skill.settings.model,
         addDirs: [skill.dir],
+        boxTools: skill.settings.tools,
         capUsd: skill.settings.capUsd || 5,
         noWait: true
       })
@@ -1974,14 +2016,16 @@ ${skillText(skill)}
 
 ${subject.text}
 
-Follow the skill. Return a summary of what you found, the findings (most important
+${repo.cfg.box && skill.settings.commands.length ? `You may run: ${runnable(skill.settings.commands).map((c) => `\`${c}\``).join(', ')}. Other commands are denied.${boxNote(skill.settings.commands)}
+
+` : ''}Follow the skill. Return a summary of what you found, the findings (most important
 first, each with its files), and a verdict: "fail" if what the skill checks fails, "pass"
 if it passes, "none" if the skill does not judge pass or fail.
 ${asks(skill)}${recallBlock(repo.name, `${skill.description} ${skill.body}`)}`
 }
 
 function skillEditPrompt(skill, subject, commands) {
-  const allowed = [...repo.cfg.agentCommands, ...commands]
+  const allowed = runnable([...repo.cfg.agentCommands, ...commands])
   return `You are running a skill on this repository, in a git worktree on a branch of its own.
 
 ${skillText(skill)}
@@ -1993,7 +2037,7 @@ Follow the skill and make the changes it asks for.
 - ${allowed.length ? `You may run: ${allowed.map((c) => `\`${c}\``).join(', ')}.` : 'You cannot run project commands.'} Other commands are denied, and so is
   anything chained (cd, &&, ;, pipes): one plain command per call, from the directory you are in.
 - Do not commit or push. The pipeline runs the checks (${repo.cfg.checks.map((c) => c.name).join(', ') || 'none'})
-  after you and sends you any failures, and a reviewer reads the change.
+  after you and sends you any failures, and a reviewer reads the change.${boxNote(allowed)}
 ${repoRules()}${recallBlock(repo.name, `${skill.description} ${skill.body}`)}
 Return a summary, and in criteria each thing you did and how (done: true). List anything
 you could not do under notDone.`
@@ -2025,6 +2069,7 @@ export async function runSkill(dir, { id, trigger = 'manual', input = {} }) {
     model: s.model,
     addDirs: [skill.dir],
     commands: s.commands,
+    tools: s.tools,
     batch: { stamp: record.id, base, baseline: {} }
   }
   const spent = () => ctx.stages.reduce((sum, st) => sum + st.costUsd, 0)
@@ -2032,6 +2077,7 @@ export async function runSkill(dir, { id, trigger = 'manual', input = {} }) {
   let finished = false
   process.on('exit', () => {
     killChildren()
+    killBoxes()
     if (!finished) updateRun(runDir, { status: 'stopped', pid: null, endedAt: now(), costUsd: spent(), stage: '' })
   })
   process.on('SIGINT', () => process.exit(130))
@@ -2085,6 +2131,7 @@ export async function runSkill(dir, { id, trigger = 'manual', input = {} }) {
       })
       if (s.commands.length) {
         step('setting up the worktree')
+        if (boxOf(ctx)) await needDocker()
         copyEnv(ctx)
         await setup(ctx)
       }
@@ -2144,6 +2191,7 @@ export async function runPreview(dir, { pr = null, chat = null } = {}) {
   }
   process.on('exit', () => {
     killChildren()
+    killBoxes()
     end({ status: 'stopped', reason: 'its process ended' })
   })
   process.on('SIGINT', () => process.exit(130))
@@ -2411,6 +2459,7 @@ function takeLock() {
   writeFileSync(repo.paths.lock, String(process.pid))
   process.on('exit', () => {
     killChildren()
+    killBoxes()
     rmSync(repo.paths.lock, { force: true })
     try {
       writeJson(repo.paths.status, { ...state, state: 'stopped', pid: null, updatedAt: new Date().toISOString() })
@@ -2513,6 +2562,7 @@ export async function scoutRepo(dir) {
   if (pidAlive(Number(record.pid)) && Number(record.pid) !== process.pid) throw new Error('The scout is already looking.')
   process.on('exit', () => {
     killChildren()
+    killBoxes()
     const now = readJson(scoutFile(), {})
     if (Number(now.pid) === process.pid) writeJson(scoutFile(), { ...now, pid: null })
   })
@@ -2525,6 +2575,7 @@ export async function scoutRepo(dir) {
 export async function runRepo(dir, { once = false, issue: single, dryRun = false } = {}) {
   const base = await openRepo(dir)
   const cfg = repo.cfg
+  boxSettings(cfg) // a mistake in `box` is said now, not in the middle of a story
   if (dryRun) {
     const queue = single ? [issueByNumber(single)] : readyIssues()
     console.log(`${repo.name}: ${cfg.found ? `${cfg.checks.length} checks configured` : 'no config file, so no checks'}`)

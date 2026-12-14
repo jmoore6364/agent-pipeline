@@ -29,6 +29,9 @@ const HELP = `agent-pipeline: label a GitHub story and agents take it from issue
                                                 run a command that keeps running (an OS in QEMU, a
                                                 server) and pass once its output shows the line,
                                                 then stop it; for checks
+  agent-pipeline box-try [--repo <dir>] [--image <image>]
+                                                run the repo's setup and checks on this computer and
+                                                in a box, and compare time, memory and results
   agent-pipeline status                         repos, runners and today's usage
 
 --repo defaults to the current directory. State lives in ${HOME}.`
@@ -128,6 +131,15 @@ try {
     const { expectLine } = await import('../src/expect.mjs')
     const ok = await expectLine(args.slice(at + 1).join(' '), new RegExp(line), Number(option('--timeout')) || 120)
     process.exit(ok ? 0 : 1)
+  } else if (command === 'box') {
+    // What bin/box/box runs, for a boxed repo's agents. Not for typing by hand.
+    const at = args.indexOf('--')
+    if (at < 0 || at === args.length - 1) throw new Error('Usage: box <command>')
+    const { boxCommand } = await import('../src/box.mjs')
+    process.exit(await boxCommand(args.slice(at + 1)))
+  } else if (command === 'box-try') {
+    const { tryBox } = await import('../src/box-try.mjs')
+    process.exit((await tryBox(repoDir, { image: option('--image') })) ? 0 : 1)
   } else if (command === 'chat-run') {
     // Started by the UI: answers a chat's latest message in a process of its own.
     const { runChat } = await import('../src/chat.mjs')

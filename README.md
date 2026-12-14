@@ -177,6 +177,7 @@ release: {
 | `checks[].env` | Extra environment for the check |
 | `envFile`, `worktreeEnv` | An untracked env file to copy into the worktree, and values to change in the copy (a scratch database, say) |
 | `agentCommands` | Shell commands the implementing agent may run. Everything else is denied |
+| `box` | Run setup, checks and agent commands in a Docker container. See [Boxes](#boxes-run-the-code-in-a-container) |
 | `rules` | House rules added to every agent's instructions |
 | `worktreeRoot`, `baseBranch`, `model` | Overrides for where worktrees go, the branch to build from, and the model |
 | `models` | `{ plan, implement, review }`: a model for each kind of stage, in place of `model` |
@@ -191,6 +192,32 @@ A runner refuses to start on a repo with no checks.
 - **One at a time.** However many agents are working, only one story's checks run at once, so checks can share a port or a test database.
 - **Something that keeps running.** `agent-pipeline expect --line <regex> [--timeout 120] -- <command>` runs the command, passes once its output shows the line, and stops it; it fails if the command ends first or the time runs out. For booting an operating system in QEMU without a window, say: `agent-pipeline expect --line "Kernel initialized" --timeout 90 -- qemu-system-x86_64 -drive format=raw,file=boot.bin,snapshot=on -serial stdio -display none`.
 - **Again, if you say so.** A check with `retries` is rerun when it fails. Only a failure that repeats goes to an agent.
+
+### Boxes: run the code in a container
+
+This is a trial, off unless a repo's config has `box`. Without it, setup, checks and agent commands run on your machine as you, and so does any code an agent writes into a test.
+
+```js
+box: { image: 'node:22-bookworm' }
+```
+
+With it, those commands run in a Docker container. Claude itself stays outside, signed in as usual; its commands go through a small `box` program, so `npm test*` becomes `box npm test*`.
+
+- **Nothing is shared.** No folder of your machine is mounted. The worktree's files are copied in before each command, without `.git`, ignored files or the env file. Give the commands test values in `box.env`.
+- **No network**, except while `setup` runs, and then only to package registries (npm, Go, PyPI, crates.io and `box.registries`). npm install scripts are off unless you set `installScripts`.
+- **Only an agent's own command gives files back**, such as a formatter's changes. Each path is checked first, and `.git`, `.claude`, git hooks, `.mcp.json`, `.gitattributes` and the pipeline's config are never written. Files a command deletes stay. What a check changes is thrown away.
+- **Each command gets a new container** with a memory and processor limit. Caches and `node_modules` stay in the story's own volumes, which are deleted when it ends.
+- **Agents are held tighter too.** Their file tools stay inside the worktree, they get no MCP servers, and git runs no hooks on their commits.
+
+An agent that needs a package the project lacks cannot install it. It says so under "Not done". A skill can have programs of its own: list them under "Tools it needs" with exact versions, and they are built into an image once. That build is not behind the registry limit, and a tool's install scripts run in it, so list only tools you trust.
+
+Try a repo before turning it on. This runs its setup and checks here and in a box, and compares them. No agents run:
+
+```
+agent-pipeline box-try --repo <dir> --image node:22-bookworm
+```
+
+Not covered yet: previews, chat, Dependabot's checks and the release gate still run on your machine. Checks that need a database, a network service or `.git` do not work in a box. Each command's time and memory is written to `~/.agent-pipeline/boxes/usage.jsonl`.
 
 ### Previews: try a pull request before you merge it
 
@@ -255,7 +282,9 @@ Each repo has its own runner, so repos are worked on side by side. A batch, and 
 
 ## What agents can and cannot do
 
-Every stage runs with an allow list, and anything off the list is denied. The planner and reviewer can only read. The implementer can edit files in its worktree and run the commands in `agentCommands`. No agent can commit, push, install packages, or open or merge a pull request; only the runner does that, after the checks and the review pass. The config is read from your main checkout, so an agent cannot turn `autoMerge` on.
+Every stage runs with an allow list, and anything off the list is denied. The planner and reviewer can only read. The implementer can edit files in its worktree and run the commands in `agentCommands`. No agent is given permission to commit, push, install packages, or open or merge a pull request; the runner does that, after the checks and the review pass. The config is read from your main checkout, so an agent cannot turn `autoMerge` on.
+
+An allow list is not a sandbox. An agent that may run the tests can also write a test, and that code runs as you. To contain it, use a [box](#boxes-run-the-code-in-a-container).
 
 ## Where things live
 

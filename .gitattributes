@@ -1,0 +1,2 @@
+# A shell script: CRLF line ends would break it.
+bin/box/box text eol=lf
