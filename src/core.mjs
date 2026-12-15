@@ -445,6 +445,11 @@ export default {
   //   packages        'rules' (default): agents may run "box add npm:<name>" for a package that exists,
   //                   is a week old and has no known vulnerabilities; 'report': they only say what they need
   //   packageAgeDays  how old a version must be (7)
+  //
+  // Apps that call a local model: list the models, and every box gets OLLAMA_HOST, a gate
+  // to the Ollama on this computer that lets through chat, generate and embed for these
+  // models only. Downloads, deletes and other models are refused. Requests go one at a time.
+  // ollama: { models: ['llama3.2:3b'] },
   // box: { image: 'node:22-bookworm' },
 
   // House rules added to every agent's instructions.

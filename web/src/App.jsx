@@ -6,6 +6,7 @@ import { Button, ConfirmButton, Dot, Pill } from './ui.jsx'
 import Agents from './views/Agents.jsx'
 import Approvals from './views/Approvals.jsx'
 import Bridge from './views/Bridge.jsx'
+import Evals from './views/Evals.jsx'
 import Limits from './views/Limits.jsx'
 import Memory from './views/Memory.jsx'
 import Proposals from './views/Proposals.jsx'
@@ -23,6 +24,7 @@ const VIEWS = [
   { id: 'memory', name: 'Memory', view: Memory },
   { id: 'proposals', name: 'Proposals', view: Proposals },
   { id: 'usage', name: 'Usage', view: Usage },
+  { id: 'evals', name: 'Evals', view: Evals },
   { id: 'runs', name: 'Runs', view: Runs },
   { id: 'limits', name: 'Limits', view: Limits }
 ]

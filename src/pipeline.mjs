@@ -43,7 +43,7 @@ import {
 } from './apps.mjs'
 import { createHash } from 'node:crypto'
 import { spawn } from 'node:child_process'
-import { appendFileSync, createWriteStream, existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { appendFileSync, createWriteStream, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import path from 'node:path'
 import {
   HELD_LABEL, HOME, LABEL, MERGE_METHODS, MIN_STAGE_BUDGET, PIPELINE_BRANCH, BUG_CRITERIA, acceptanceCriteria, addRepo, agentEnv, dailyStop,
@@ -80,6 +80,8 @@ let repo // { name, dir, cfg, paths, worktreeRoot, me }
 let state = { work: [], running: [] }
 // True for a scout started on its own (`agent-pipeline scout`): the runner owns status.json, so it is left alone.
 let standalone = false
+/** Set while replaying past stories (see replayRepo): nothing then reaches GitHub, the queue or the repo's memory. */
+let replaying = null
 // The first Halt of the current batch. Once set, no more agents start.
 let halt = null
 
@@ -162,7 +164,7 @@ const stageNow = (ctx, stage) => setWork(ctx, { stage, stageStartedAt: new Date(
  * where an agent may have changed them, and they would run on this computer.
  */
 /** Adds to the repo's evidence log (see evidence.mjs). */
-const evidence = (key, kind, text, data) => addEvidence(repo.name, key, kind, text, data)
+const evidence = (key, kind, text, data) => (replaying ? null : addEvidence(repo.name, key, kind, text, data))
 
 const noHooks = () => (repo.cfg.box ? ['-c', 'core.hooksPath=/dev/null'] : [])
 const git = (gitArgs, cwd = repo.dir) => must('git', [...noHooks(), ...gitArgs], { cwd })
@@ -170,6 +172,7 @@ const comment = (number, body) => gh(repo.dir, ['issue', 'comment', String(numbe
 
 /** Moves a story to a pipeline label. The status keeps the list a stopped runner has to put back in the queue. */
 function label(number, next) {
+  if (replaying) return
   setLabel(repo.dir, number, next)
   const running = state.running.filter((n) => n !== number)
   if (next === LABEL.running) running.push(number)
@@ -663,8 +666,10 @@ const bugCriteria = (issue) =>
     ? `\n\n## Acceptance criteria\nThis is a bug report without a checklist of its own, so it is held to these:\n${BUG_CRITERIA.map((c) => `- [ ] ${c}`).join('\n')}`
     : ''
 
-const repoRules = () =>
-  repo.cfg.rules.length ? `\n# Rules for this repository\n${repo.cfg.rules.map((r) => `- ${r}`).join('\n')}\n` : ''
+const repoRules = () => {
+  const rules = [...repo.cfg.rules, ...(replaying?.instructions ? [replaying.instructions] : [])]
+  return rules.length ? `\n# Rules for this repository\n${rules.map((r) => `- ${r}`).join('\n')}\n` : ''
+}
 
 function batchPrompt(stories, feature) {
   const about = feature
@@ -992,6 +997,7 @@ async function runCheck(ctx, check, kind) {
     writeFileSync(path.join(ctx.runDir, `${file}${attempt ? `-run-${attempt + 1}` : ''}.log`), result.out)
     result.flaky = result.ok && attempt > 0
     if (result.refusedHosts?.length) evidence(ctx.label, 'gate', `The package gate refused ${result.refusedHosts.join(', ')} during ${check.name}`)
+    if (result.refusedModels?.length) evidence(ctx.label, 'gate', `The model gate refused ${result.refusedModels.join('; ')} during ${check.name}`)
     if (result.ok || check.noNewFindings || attempt >= (check.retries || 0)) return result
     log(`${ctx.label} ${check.name} failed; running it again to rule out a flaky failure`)
   }
@@ -1158,6 +1164,7 @@ async function build(ctx, plan, note, resumeWhy = null, firstPrompt = null) {
 
 /** Lessons a fix round taught, kept for later agents. */
 function learn(ctx, lessons) {
+  if (replaying) return
   try {
     const added = addMemories(repo.name, lessons, { kind: ctx.skillName ? 'skill' : 'fix', skill: ctx.skillName || null, story: ctx.issue.number || null, batch: ctx.batch?.stamp || null })
     if (added.length) log(`${ctx.label} memory: learned ${added.length} ${added.length === 1 ? 'lesson' : 'lessons'}: ${firstLine(added[0].text)}`)
@@ -1168,6 +1175,7 @@ function learn(ctx, lessons) {
 
 /** Stories an agent thinks are worth doing, kept for the owner to approve or dismiss. */
 function propose(ctx, followUps, kind) {
+  if (replaying) return []
   try {
     const open = readyAndOpenTitles()
     const added = addProposals(repo.name, followUps, { kind, story: ctx.issue.number || null, skill: ctx.skillName || null }, open)
@@ -1234,6 +1242,16 @@ export const outcomeFor = (error, number) => (error instanceof Halt ? 'halted' :
 
 /** A story did not make it: back in the queue after a Halt, blocked with a comment otherwise. */
 function fail(ctx, error) {
+  if (replaying) {
+    const outcome = error instanceof Halt ? 'halted' : error instanceof AlreadyDone ? 'done' : 'blocked'
+    if (error instanceof Halt) halt ??= error
+    log(`${ctx.label} ${outcome}: ${firstLine(error.message)}`)
+    ctx.failure = error.message
+    writeSummary(ctx, outcome, error.message)
+    if (repo.cfg.box) removeBox(ctx.worktree)
+    setWork(ctx, null)
+    return outcome
+  }
   const number = ctx.issue.number
   const detail = error.message
   const outcome = outcomeFor(error, number)
@@ -1292,7 +1310,7 @@ const wipBranch = (ctx) => `agent-wip/story-${ctx.issue.number}`
 const wipFile = (ctx) => path.join(repo.paths.dir, String(ctx.issue.number), 'resume.json')
 
 async function saveWip(ctx, why) {
-  if (!ctx.issue.number || !ctx.plan || !existsSync(ctx.worktree)) return
+  if (replaying || !ctx.issue.number || !ctx.plan || !existsSync(ctx.worktree)) return
   try {
     await gitLock(() => {
       if (!git(['status', '--porcelain'], ctx.worktree)) return
@@ -1333,6 +1351,7 @@ async function applyWip(ctx) {
 }
 
 function clearWip(ctx) {
+  if (replaying) return
   run('git', ['branch', '-D', wipBranch(ctx)], { cwd: repo.dir })
   rmSync(wipFile(ctx), { force: true })
 }
@@ -1392,7 +1411,7 @@ async function runStory(story, batch) {
       if (!inline) await prepareWorktree(ctx, batch.branch)
 
       // Continue from what an earlier, stopped attempt left, if it still applies.
-      const saved = attempt === 0 ? loadWip(ctx) : null
+      const saved = attempt === 0 && !replaying ? loadWip(ctx) : null
       let plan
       let resumeWhy = null
       if (saved && (await applyWip(ctx))) {
@@ -1992,6 +2011,7 @@ function changedFiles(ctx) {
 
 /** Starts the skills that listen for a pipeline event. */
 function announce(event, input) {
+  if (replaying) return
   try {
     const started = fireEvent(repo, event, input)
     if (started.length) log(`skills: ${started.join(', ')} started on ${event}`)
@@ -2037,7 +2057,7 @@ ${asks(skill)}`
  * failures of the blocking ones, for a fix round, or ''.
  */
 async function runGates(ctx, round) {
-  if (ctx.skillRun) return ''
+  if (ctx.skillRun || replaying) return ''
   const files = changedFiles(ctx)
   const gates = listSkills([{ name: repo.name, path: repo.dir }]).filter(
     (k) => k.dir && k.settings.enabled && k.settings.events.includes('after-checks') && appliesTo(k, repo.name) && touches(k.settings.paths, files)
@@ -2670,6 +2690,146 @@ async function reloadConfig() {
 }
 
 /** Runs the scout once, now, beside whatever the runner is doing (the UI's "Look for proposals now"). */
+// ---------------------------------------------------------------- replays
+
+/** Where a replay keeps its results: runs/<repo>/evals/<id>.json, and its stories' records beside it. */
+const evalFile = (id) => path.join(repo.paths.dir, 'evals', `${id}.json`)
+
+/** The commit a story's merged pull request was built on: the base just before it was merged. */
+function baseOfStory(number) {
+  const refs = JSON.parse(gh(repo.dir, ['issue', 'view', String(number), '--json', 'closedByPullRequestsReferences'])).closedByPullRequestsReferences || []
+  for (const ref of refs) {
+    const pr = JSON.parse(gh(repo.dir, ['pr', 'view', String(ref.number), '--json', 'state,mergeCommit,number']))
+    if (pr.state !== 'MERGED' || !pr.mergeCommit?.oid) continue
+    git(['fetch', '--quiet', 'origin', pr.mergeCommit.oid])
+    return { pr: pr.number, base: git(['rev-parse', `${pr.mergeCommit.oid}^1`]) }
+  }
+  return null
+}
+
+/** The run that took the story to its pull request: what the replay is compared with. */
+function originalRun(number) {
+  const dir = path.join(repo.paths.dir, String(number))
+  if (!existsSync(dir)) return null
+  for (const stamp of readdirSync(dir).sort().reverse()) {
+    const summary = readJson(path.join(dir, stamp, 'summary.json'), null)
+    if (summary?.outcome === 'review') return { costUsd: summary.costUsd, fixRounds: summary.fixRounds, minutes: summary.minutes, stamp }
+  }
+  return null
+}
+
+/** Averages for one side of the comparison. */
+export function scoreSide(rows) {
+  const done = rows.filter(Boolean)
+  const avg = (key) => (done.length ? Number((done.reduce((sum, r) => sum + (Number(r[key]) || 0), 0) / done.length).toFixed(2)) : 0)
+  return { stories: done.length, passed: done.filter((r) => r.passed).length, costUsd: avg('costUsd'), fixRounds: avg('fixRounds'), minutes: avg('minutes') }
+}
+
+/** Fewer replayed stories than this say too little to adopt a change on. */
+const REPLAY_MIN = 10
+
+/** The verdict: better only when it passes at least as many, and costs and fix rounds are no worse. */
+export function verdict(current, candidate, minStories = REPLAY_MIN) {
+  if (!candidate.stories) return { better: false, text: 'Nothing was replayed.' }
+  if (candidate.stories < minStories) {
+    const v = verdict(current, candidate, 0)
+    return { better: false, text: `${v.text.replace(/ Ready to adopt\.$/, '')} But ${candidate.stories} ${candidate.stories === 1 ? 'story is' : 'stories are'} too few to judge by: replay at least ${minStories}.` }
+  }
+  const passes = candidate.passed - current.passed
+  const cheaper = candidate.costUsd <= current.costUsd
+  const fewer = candidate.fixRounds <= current.fixRounds
+  if (passes >= 0 && cheaper && fewer) return { better: true, text: passes > 0 || candidate.costUsd < current.costUsd || candidate.fixRounds < current.fixRounds ? 'Better or as good on all three. Ready to adopt.' : 'The same on all three.' }
+  const worse = [passes < 0 && `passes ${-passes} fewer`, !cheaper && 'costs more', !fewer && 'needs more fix rounds'].filter(Boolean)
+  return { better: false, text: `Not better: it ${worse.join(', ')}.` }
+}
+
+/**
+ * Builds past stories again with a candidate model or extra instructions, each from the
+ * commit its merged pull request was built on, and scores it against the run that built it.
+ * Nothing reaches GitHub, the queue, the repo's memory or its proposals; only the usage is real.
+ */
+export async function replayRepo(dir, { id, issues, model = '', instructions = '' }) {
+  standalone = true
+  await openRepo(dir)
+  if (!/^[\w-]{1,80}$/.test(id)) throw new Error('A replay id is letters, digits and dashes.')
+  const file = evalFile(id)
+  mkdirSync(path.dirname(file), { recursive: true })
+  repo.paths = { ...repo.paths, log: path.join(path.dirname(file), `${id}.log`) }
+  // The UI writes the request first, so long instructions never pass through a command line.
+  const asked = readJson(file, null)
+  model ||= asked?.model || ''
+  instructions ||= asked?.instructions || ''
+  replaying = { id, model, instructions }
+  const result = { id, at: new Date().toISOString(), ...asked, model, instructions, stories: [] }
+  const save = (patch) => writeJson(file, Object.assign(result, patch, { updatedAt: new Date().toISOString() }))
+  process.on('exit', () => {
+    killChildren()
+    killBoxes()
+    if (result.status === 'running') save({ status: 'stopped', pid: null })
+  })
+  process.on('SIGINT', () => process.exit(130))
+  process.on('SIGTERM', () => process.exit(143))
+  save({ status: 'running', pid: process.pid })
+  log(`replay ${id}: ${issues.map((n) => `#${n}`).join(', ')} with ${model || 'the current model'}${instructions ? ' and extra instructions' : ''}`)
+
+  for (const number of issues) {
+    const row = { number, title: '', original: originalRun(number), replay: null, note: '' }
+    result.stories.push(row)
+    save({})
+    let ctx
+    try {
+      const issue = issueByNumber(number)
+      row.title = issue.title
+      const from = baseOfStory(number)
+      if (!from) {
+        row.note = 'Its pull request was not merged, so there is no starting point to replay from.'
+        continue
+      }
+      if (!row.original) row.note = 'No record of the original run is left to compare with.'
+      const batch = { stamp: `replay-${id}`, base: from.base, feature: null, lock: mutex(), baseline: {}, shared: null, size: 1 }
+      ctx = newWork(batch, issue, { key: `#${number}`, branch: `agent-replay/${id}-${number}`, worktree: path.join(repo.worktreeRoot, `replay-${number}`) })
+      ctx.runDir = path.join(path.dirname(file), id, String(number))
+      mkdirSync(ctx.runDir, { recursive: true })
+      ctx.model = model
+      batch.worktree = ctx.worktree
+      batch.branch = ctx.branch
+      await prepareWorktree(ctx, from.base)
+      await baseline(ctx)
+      const story = { issue, number, dependsOn: [], after: [], files: [], outcome: '', ctx }
+      const outcome = await runStory(story, batch)
+      const cost = ctx.stages.reduce((sum, s) => sum + s.costUsd, 0)
+      row.replay = {
+        passed: outcome === 'merged',
+        outcome,
+        costUsd: Number(cost.toFixed(4)),
+        fixRounds: ctx.stages.filter((s) => s.stage.includes('fix-')).length,
+        minutes: Math.round((Date.now() - ctx.started) / 60000),
+        why: outcome === 'merged' ? '' : firstLine(ctx.failure || '')
+      }
+      log(`replay #${number}: ${row.replay.passed ? 'passed' : outcome} for $${row.replay.costUsd.toFixed(2)}`)
+    } catch (error) {
+      row.note = firstLine(error.message)
+      log(`replay #${number}: could not run: ${row.note}`)
+      if (error instanceof Halt) halt ??= error
+    } finally {
+      if (ctx) {
+        await gitLock(() => {
+          removeWorktree(ctx.worktree)
+          run('git', ['branch', '-D', ctx.branch], { cwd: repo.dir })
+        })
+        if (repo.cfg.box) removeBox(ctx.worktree)
+      }
+      save({})
+    }
+    if (halt) break
+  }
+  const compared = result.stories.filter((r) => r.original && r.replay)
+  const current = scoreSide(compared.map((r) => ({ ...r.original, passed: true })))
+  const candidate = scoreSide(compared.map((r) => r.replay))
+  save({ status: halt ? 'stopped' : 'done', pid: null, current, candidate, verdict: verdict(current, candidate), stoppedBy: halt ? firstLine(halt.message) : '' })
+  log(`replay ${id}: ${result.verdict.text}`)
+}
+
 export async function scoutRepo(dir) {
   standalone = true
   const base = await openRepo(dir)

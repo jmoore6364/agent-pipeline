@@ -160,6 +160,79 @@ function runsFor(repo) {
   return runs.sort((a, b) => b.stamp.localeCompare(a.stamp)).slice(0, 50)
 }
 
+// ---------------------------------------------------------------- replays
+
+/** Stories that reached a pull request, with what their run cost: what a replay can choose from. */
+function replayable(repo) {
+  const { dir } = repoPaths(repo.name)
+  const out = []
+  if (!existsSync(dir)) return out
+  for (const issue of readdirSync(dir)) {
+    if (!/^\d+$/.test(issue) || issue === '0') continue
+    let best = null
+    for (const stamp of readdirSync(path.join(dir, issue))) {
+      const s = readJson(path.join(dir, issue, stamp, 'summary.json'), null)
+      if (s?.outcome === 'review' && (!best || stamp > best.stamp)) best = { number: Number(issue), title: s.title, costUsd: s.costUsd, fixRounds: s.fixRounds, minutes: s.minutes, stamp }
+    }
+    if (best) out.push(best)
+  }
+  return out.sort((a, b) => b.number - a.number)
+}
+
+function replays(repo) {
+  const dir = path.join(repoPaths(repo.name).dir, 'evals')
+  if (!existsSync(dir)) return []
+  return readdirSync(dir)
+    .filter((f) => f.endsWith('.json'))
+    .map((f) => readJson(path.join(dir, f), null))
+    .filter(Boolean)
+    .map((r) => (r.status === 'running' && !pidAlive(Number(r.pid)) ? { ...r, status: 'stopped' } : r))
+    .sort((a, b) => String(b.at).localeCompare(String(a.at)))
+    .slice(0, 20)
+}
+
+async function replayAction(repo, body) {
+  const dir = path.join(repoPaths(repo.name).dir, 'evals')
+  if (body.action === 'start') {
+    const issues = [...new Set((body.issues || []).map(Number).filter((n) => n > 0))].slice(0, 50)
+    if (!issues.length) throw new Error('Pick at least one past story.')
+    const model = String(body.model || '').trim()
+    const instructions = String(body.instructions || '').trim().slice(0, 5000)
+    if (!model && !instructions) throw new Error('Choose a model or write instructions to try: otherwise it is the same as now.')
+    if (model && !/^[\w.[\]:-]{1,100}$/.test(model)) throw new Error('That is not a model id.')
+    if (replays(repo).some((r) => r.status === 'running')) throw new Error('A replay is already running for this repo.')
+    const id = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19)
+    mkdirSync(dir, { recursive: true })
+    const file = path.join(dir, `${id}.json`)
+    writeJson(file, { id, at: new Date().toISOString(), model, instructions, issues, status: 'starting', stories: [] })
+    const pid = await spawnUnlinked(process.execPath, [BIN, 'replay', '--repo', repo.path, '--id', id, '--issues', issues.join(',')], { cwd: repo.path, errFile: path.join(dir, `${id}.err`) })
+    writeJson(file, { ...readJson(file, {}), pid })
+    return { id }
+  }
+  const id = String(body.id || '')
+  if (!/^[\w-]{1,80}$/.test(id)) throw new Error('Unknown replay.')
+  const file = path.join(dir, `${id}.json`)
+  const record = readJson(file, null)
+  if (!record) throw new Error('That replay is gone.')
+  if (body.action === 'stop') {
+    if (pidAlive(Number(record.pid))) killTree(Number(record.pid))
+    return {}
+  }
+  if (body.action === 'adopt') {
+    if (!record.model) throw new Error('This replay tried instructions, not a model: add them to rules in the repo config to keep them.')
+    saveSettings({ model: record.model })
+    return { model: record.model }
+  }
+  if (body.action === 'delete') {
+    if (pidAlive(Number(record.pid))) throw new Error('Stop it first.')
+    rmSync(file, { force: true })
+    rmSync(path.join(dir, id), { recursive: true, force: true })
+    for (const ext of ['log', 'err']) rmSync(path.join(dir, `${id}.${ext}`), { force: true })
+    return {}
+  }
+  throw new Error('Unknown action.')
+}
+
 function runDir(repo, issue, stamp) {
   if (!/^\d+$/.test(issue) || !STAMP.test(stamp)) throw new Error('Bad run reference.')
   return path.join(repoPaths(repo.name).dir, issue, stamp)
@@ -1106,6 +1179,12 @@ async function api(req, url) {
     case 'POST /api/queue':
       await queueIssue(findRepo(body.repo), Number(body.issue), Boolean(body.queued))
       return {}
+    case 'GET /api/replays': {
+      const repo = findRepo(url.searchParams.get('repo'))
+      return { candidates: replayable(repo), replays: replays(repo) }
+    }
+    case 'POST /api/replays':
+      return replayAction(findRepo(body.repo), body)
     case 'POST /api/approvals':
       return decide(findRepo(body.repo), Number(body.number), String(body.action || ''), body.note)
     case 'GET /api/evidence':

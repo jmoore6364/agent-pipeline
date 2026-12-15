@@ -25,6 +25,7 @@ const DIR = path.join(HOME, 'boxes')
 const USAGE = path.join(DIR, 'usage.jsonl')
 const GATE_IMAGE = 'node:22-alpine'
 const GATE_SCRIPT = fileURLToPath(new URL('./box-gate.cjs', import.meta.url))
+const MODEL_GATE_SCRIPT = fileURLToPath(new URL('./box-model-gate.cjs', import.meta.url))
 const LABEL = 'agent-pipeline.box'
 const USER = '1000:1000'
 
@@ -44,12 +45,23 @@ const sha = (text) => createHash('sha256').update(text).digest('hex')
 
 // ---------------------------------------------------------------- settings
 
+/** A repo's `ollama` config: the models its boxes may use through the model gate, or null. */
+export function ollamaSettings(cfg) {
+  if (!cfg.ollama) return null
+  const o = { models: [], upstream: 'host.docker.internal:11434', ...cfg.ollama }
+  if (!Array.isArray(o.models) || !o.models.length) throw new Error("ollama.models lists the models the repo's boxes may use, like ['llama3.2:3b'].")
+  for (const m of o.models) if (!/^[\w.\/-]+(:[\w.-]+)?$/.test(m)) throw new Error(`"${m}" is not an Ollama model name.`)
+  if (!/^[\w.-]+:\d+$/.test(o.upstream)) throw new Error("ollama.upstream is host:port, like 'host.docker.internal:11434'.")
+  return { models: o.models.map(String), upstream: o.upstream }
+}
+
 /** A repo's `box` config, checked and with defaults, or null when it has none. */
 export function boxSettings(cfg) {
   if (!cfg.box) return null
   const b = { memoryGb: 2, cpus: 2, busy: 2, registries: [], installScripts: false, env: {}, packages: 'rules', packageAgeDays: 7, ...cfg.box }
   if (!['rules', 'report'].includes(b.packages)) throw new Error("box.packages must be 'rules' (agents may add packages that pass them) or 'report' (they only say what they need).")
   if (!(Number(b.packageAgeDays) >= 0)) throw new Error('box.packageAgeDays must be a number of days.')
+  b.ollama = ollamaSettings(cfg)
   if (typeof b.image !== 'string' || !/^\w[\w./:@-]*$/.test(b.image)) throw new Error("box.image must name a Docker image, for example 'node:22-bookworm'.")
   for (const key of ['memoryGb', 'cpus', 'busy']) if (!(Number(b[key]) > 0)) throw new Error(`box.${key} must be a number above 0.`)
   for (const host of b.registries) if (!/^[a-z0-9-]+(\.[a-z0-9-]+)+$/.test(host)) throw new Error(`box.registries takes host names such as 'npm.example.com', not "${host}".`)
@@ -98,6 +110,7 @@ export function makeBox(cfg, worktree, { env = {}, tools = [] } = {}) {
     installScripts: Boolean(b.installScripts),
     packages: b.packages,
     packageAgeDays: Number(b.packageAgeDays),
+    ollama: b.ollama,
     env
   }
 }
@@ -247,7 +260,77 @@ async function copyOut(box, container, source) {
 
 // ---------------------------------------------------------------- the registry gate
 
-/** Opens the way to the package registries. Returns { network, env, close }; close gives the hosts it refused. */
+/**
+ * Opens the box's gates on a network of its own: the package gate while installing,
+ * the model gate when the repo lists Ollama models. Returns { network, env, close };
+ * close gives what each refused: { hosts, models }.
+ */
+async function openGates(box, { install }) {
+  const gates = []
+  if (install) gates.push(await openGate(box))
+  try {
+    if (box.ollama) gates.push(await openModelGate(box, gates[0]?.network))
+  } catch (error) {
+    for (const g of gates) await g.close()
+    throw error
+  }
+  return {
+    network: gates[0].network,
+    env: Object.assign({}, ...gates.map((g) => g.env)),
+    close: async () => {
+      const refused = { hosts: [], models: [] }
+      for (const g of [...gates].reverse()) Object.assign(refused, { [g.kind]: await g.close() })
+      return refused
+    }
+  }
+}
+
+/** The network a box's gates share: internal, and the Docker host has no address on it. */
+async function makeNetwork(box) {
+  const network = `${box.name}-net`
+  await docker(['network', 'rm', network])
+  await mustDocker(['network', 'create', '--internal', '-o', 'com.docker.network.bridge.gateway_mode_ipv4=isolated', '--label', `${LABEL}=1`, network])
+  return network
+}
+
+/** Starts a gate container on the network, with a way out through Docker's bridge. */
+async function startGate(name, network, alias, env, script) {
+  live.add(name)
+  await mustDocker([
+    'run', '-d', '--name', name, '--label', `${LABEL}=1`, '--network', network, '--network-alias', alias, '--add-host', 'host.docker.internal:host-gateway',
+    '--user', USER, '--read-only', '--cap-drop', 'ALL', '--security-opt', 'no-new-privileges', '--memory', '128m',
+    ...Object.entries(env).flatMap(([k, v]) => ['-e', `${k}=${v}`]), GATE_IMAGE, 'node', '-e', readFileSync(script, 'utf8')
+  ])
+  await mustDocker(['network', 'connect', 'bridge', name])
+  for (let i = 0; !/^ready$/m.test((await docker(['logs', name])).out); i++) {
+    if (i > 50) throw new Error(`The ${alias} gate did not start.`)
+    await sleep(100)
+  }
+}
+
+/** The model gate (box-model-gate.cjs): Ollama for the listed models, at http://ollama:11434. */
+async function openModelGate(box, shared) {
+  const gate = `${box.name}-models`
+  await docker(['rm', '-f', gate])
+  await needImage(GATE_IMAGE)
+  const network = shared || (await makeNetwork(box))
+  const close = async () => {
+    const logs = (await docker(['logs', gate])).out
+    await docker(['rm', '-f', gate])
+    live.delete(gate)
+    if (!shared) await docker(['network', 'rm', network])
+    return [...new Set([...logs.matchAll(/^refused (.+)$/gm)].map((m) => m[1]))]
+  }
+  try {
+    await startGate(gate, network, 'ollama', { MODELS: box.ollama.models.join(','), UPSTREAM: box.ollama.upstream }, MODEL_GATE_SCRIPT)
+  } catch (error) {
+    await close()
+    throw error
+  }
+  return { kind: 'models', network, close, env: { OLLAMA_HOST: 'http://ollama:11434', NO_PROXY: 'ollama', no_proxy: 'ollama' } }
+}
+
+/** Opens the way to the package registries. Returns { kind, network, env, close }; close gives the hosts it refused. */
 async function openGate(box) {
   const network = `${box.name}-net`
   const gate = `${box.name}-gate`
@@ -280,7 +363,7 @@ async function openGate(box) {
     throw error
   }
   const url = 'http://gate:3128'
-  return { network, close, env: { HTTPS_PROXY: url, HTTP_PROXY: url, https_proxy: url, http_proxy: url } }
+  return { kind: 'hosts', network, close, env: { HTTPS_PROXY: url, HTTP_PROXY: url, https_proxy: url, http_proxy: url } }
 }
 
 // ---------------------------------------------------------------- running a command
@@ -358,7 +441,7 @@ export async function runInBox(box, command, { install = false, giveBack = false
     const image = await imageOf(box)
     await docker(['rm', '-f', container]) // left by a process that was killed
     await ensureVolumes(box, image)
-    if (install) gate = await openGate(box)
+    if (install || box.ollama) gate = await openGates(box, { install })
     const vars = { ...HOME_ENV, ...(box.installScripts ? {} : { npm_config_ignore_scripts: 'true' }), ...box.env, ...env, ...gate?.env }
     await startContainer(box, container, image, gate ? gate.network : 'none', vars, Math.ceil(timeoutMs / 1000) + 300)
     const source = readSource(box.worktree)
@@ -374,12 +457,15 @@ export async function runInBox(box, command, { install = false, giveBack = false
     await docker(['rm', '-f', container])
     live.delete(container)
     await memory.done
-    const refusedHosts = gate ? await gate.close() : []
+    const refused = gate ? await gate.close() : { hosts: [], models: [] }
+    const refusedHosts = refused.hosts
+    const refusedModels = refused.models
     gate = null
 
     const notes = []
     if (oom) notes.push(`The command ran out of its ${box.memoryGb} GB of memory. Raise box.memoryGb in the repo's config if it needs more.`)
     if (refusedHosts.length) notes.push(`The package gate refused: ${refusedHosts.join(', ')}. Add a registry the repo needs to box.registries in its config.`)
+    if (refusedModels.length) notes.push(`The model gate refused: ${refusedModels.join('; ')}. Only chat, generate and embed with the models in the repo's ollama.models get through.`)
     const said = notes.map((note) => `\n[box] ${note}`).join('')
     if (stream && said) process.stderr.write(`${said}\n`)
     const usage = {
@@ -396,7 +482,7 @@ export async function runInBox(box, command, { install = false, giveBack = false
       oom
     }
     appendFileSync(USAGE, `${JSON.stringify(usage)}\n`)
-    return { ok: result.ok, code: result.code, out: result.out + said, stdout: result.stdout, ...back, refusedHosts, usage }
+    return { ok: result.ok, code: result.code, out: result.out + said, stdout: result.stdout, ...back, refusedHosts, refusedModels, usage }
   } finally {
     if (live.has(container)) {
       await docker(['rm', '-f', container])
@@ -411,7 +497,7 @@ export async function runInBox(box, command, { install = false, giveBack = false
 /** Deletes a worktree's box: its volumes, and any container still on them. */
 export function removeBox(worktree) {
   const name = boxName(worktree)
-  run('docker', ['rm', '-f', `${name}-run`, `${name}-gate`], { timeoutMs: 30_000 })
+  run('docker', ['rm', '-f', `${name}-run`, `${name}-gate`, `${name}-models`], { timeoutMs: 30_000 })
   run('docker', ['network', 'rm', `${name}-net`], { timeoutMs: 30_000 })
   run('docker', ['volume', 'rm', '-f', `${name}-work`, `${name}-home`], { timeoutMs: 60_000 })
   for (const file of [`${name}.json`, `${name}-read.json`]) rmSync(path.join(DIR, file), { force: true })
