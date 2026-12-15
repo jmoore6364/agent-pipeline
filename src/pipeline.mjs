@@ -46,10 +46,12 @@ import { spawn } from 'node:child_process'
 import { appendFileSync, createWriteStream, existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import path from 'node:path'
 import {
-  HOME, LABEL, MERGE_METHODS, MIN_STAGE_BUDGET, PIPELINE_BRANCH, BUG_CRITERIA, acceptanceCriteria, addRepo, agentEnv, dailyStop,
+  HELD_LABEL, HOME, LABEL, MERGE_METHODS, MIN_STAGE_BUDGET, PIPELINE_BRANCH, BUG_CRITERIA, acceptanceCriteria, addRepo, agentEnv, dailyStop,
   ensureLabels, ensureServices, gh, killChildren, killTree, loadRepoConfig, mergePr, must, pidAlive, readJson, record, repoPaths, repos, run, runAsync, setLabel,
   settings, spentToday, storyCriteria, subStoryNumbers, tail, takeSlot, writeJson
 } from './core.mjs'
+import { addEvidence } from './evidence.mjs'
+import { mayAutoMerge, riskLine, sortChange } from './risk.mjs'
 import { AGENT_ARGS, agentBoxEnv, boxSettings, boxed, killBoxes, makeBox, needDocker, removeBox, runInBox } from './box.mjs'
 
 const MAX_FIX_ROUNDS = 2
@@ -158,6 +160,9 @@ const stageNow = (ctx, stage) => setWork(ctx, { stage, stageStartedAt: new Date(
  * For a repo with a box, git runs no hooks: they can live in the worktree (husky),
  * where an agent may have changed them, and they would run on this computer.
  */
+/** Adds to the repo's evidence log (see evidence.mjs). */
+const evidence = (key, kind, text, data) => addEvidence(repo.name, key, kind, text, data)
+
 const noHooks = () => (repo.cfg.box ? ['-c', 'core.hooksPath=/dev/null'] : [])
 const git = (gitArgs, cwd = repo.dir) => must('git', [...noHooks(), ...gitArgs], { cwd })
 const comment = (number, body) => gh(repo.dir, ['issue', 'comment', String(number), '--body-file', '-'], { input: body })
@@ -940,6 +945,7 @@ async function prepareWorktree(ctx, from) {
   })
   // What the reviewer compares the finished work against.
   ctx.start = git(['rev-parse', 'HEAD'], ctx.worktree)
+  evidence(ctx.label, 'started', `Worktree ready at commit ${ctx.start.slice(0, 8)}${repo.cfg.box ? '; its commands run in a box' : ''}`, { commit: ctx.start })
   copyEnv(ctx)
   await setup(ctx)
 }
@@ -970,6 +976,7 @@ async function runCheck(ctx, check, kind) {
       : await runAsync(resolve(check.run, ctx), [], { cwd: ctx.worktree, shell: true, env, timeoutMs })
     writeFileSync(path.join(ctx.runDir, `${file}${attempt ? `-run-${attempt + 1}` : ''}.log`), result.out)
     result.flaky = result.ok && attempt > 0
+    if (result.refusedHosts?.length) evidence(ctx.label, 'gate', `The package gate refused ${result.refusedHosts.join(', ')} during ${check.name}`)
     if (result.ok || check.noNewFindings || attempt >= (check.retries || 0)) return result
     log(`${ctx.label} ${check.name} failed; running it again to rule out a flaky failure`)
   }
@@ -1067,6 +1074,7 @@ async function runChecks(ctx, kind) {
   if (failures.length) {
     failures.unshift('Every check below passed on the base branch before your change, so these failures come from the change.')
   }
+  evidence(ctx.label, 'checks', failures.length ? `${kind}: ${[...failed].join(', ')} failed` : `${kind}: checks passed${ctx.checks.length ? ` (${ctx.checks.join('; ')})` : ''}`)
   return { ok: failures.length === 0, report: failures.join('\n\n') }
 }
 
@@ -1093,7 +1101,11 @@ async function build(ctx, plan, note, resumeWhy = null, firstPrompt = null) {
     const report = result.output
     session = result.sessionId
     if (round > 0) learn(ctx, report.lessons)
-    for (const line of report.notDone || []) if (/^needs package:/i.test(line)) log(`${ctx.label} ${line}`)
+    for (const line of report.notDone || []) {
+      if (!/^needs package:/i.test(line)) continue
+      log(`${ctx.label} ${line}`)
+      evidence(ctx.label, 'package', line)
+    }
 
     if (!git(['status', '--porcelain'], ctx.worktree)) {
       // Nothing to change because the work is already there (often a duplicate story): not a failure.
@@ -1117,6 +1129,8 @@ async function build(ctx, plan, note, resumeWhy = null, firstPrompt = null) {
       await agent(ctx, `review-${round + 1}`, reviewPrompt(ctx.issue, ctx.start, changedFiles(ctx), ctx.checks), { schema: REVIEW_SCHEMA, ...READ_ONLY })
     ).output
     propose(ctx, review.followUps, 'review')
+    const met = review.criteria.filter((c) => c.met).length
+    evidence(ctx.label, 'review', `Review ${review.verdict === 'pass' ? 'passed' : 'failed'}, ${met} of ${review.criteria.length} criteria met${review.problems.length ? `; ${review.problems.length} problem(s)` : ''}`, { round: round + 1 })
     if (review.verdict === 'pass') return { report, review }
     const unmet = review.criteria.filter((c) => !c.met).map((c) => `- Not met: ${c.criterion}\n  ${c.evidence}`)
     feedback = `## Review failed\n${[...unmet, ...review.problems.map((p) => `- ${p}`)].join('\n')}`
@@ -1243,6 +1257,7 @@ function fail(ctx, error) {
     }
   }
   writeSummary(ctx, outcome, detail)
+  evidence(ctx.label, outcome, firstLine(detail))
   if (repo.cfg.box) removeBox(ctx.worktree) // a blocked story keeps its worktree; its next try gets a new box
   setWork(ctx, null)
   return outcome
@@ -1357,6 +1372,7 @@ async function runStory(story, batch) {
         resumeWhy = saved.why
       } else {
         plan = (await agent(ctx, 'plan', planPrompt(issue, note), { schema: PLAN_SCHEMA, ...READ_ONLY })).output
+        evidence(ctx.label, 'plan', `Planned: ${firstLine(plan.summary || '')}`)
         if (plan.needsHuman) throw new Blocked(`The planner needs a decision:\n\n${plan.question || plan.summary}`)
       }
       ctx.plan = plan
@@ -1372,6 +1388,7 @@ async function runStory(story, batch) {
       if (!problem) {
         Object.assign(story, built, { checks: ctx.checks })
         log(`${ctx.label} merged into ${batch.branch}`)
+        evidence(ctx.label, 'landed', `Passed; added to ${batch.branch}`)
         clearWip(ctx)
         setWork(ctx, null)
         return 'merged'
@@ -1539,6 +1556,8 @@ ${story.report.notDone?.length ? `\n**Not done**\n${story.report.notDone.map((n)
 /** Pushes the batch branch and opens the one pull request. Returns its URL. */
 function publish(batch, merged, left, cost) {
   git(['push', '--force-with-lease', '-u', 'origin', batch.branch], batch.worktree)
+  const policy = repo.cfg.risk || {}
+  batch.risk = sortChange(git(['diff', `origin/${batch.base}...${batch.branch}`], batch.worktree), { protect: policy.protect || [], defaults: policy.defaults !== false })
   const solo = batch.size === 1
   const feature = batch.feature
   const top = feature?.parents[0]
@@ -1569,6 +1588,8 @@ ${batch.shared.review.criteria.map((c) => `- [${c.met ? 'x' : ' '}] ${c.criterio
     parts.push(`## Not in this pull request
 ${left.map((s) => `- #${s.number} ${s.issue.title}: ${s.outcome === 'halted' ? 'back in the queue' : s.outcome === 'done' ? 'already done, see the issue' : 'blocked, see the issue'}`).join('\n')}`)
   }
+  parts.push(`## Risk
+${riskLine(batch.risk)}${batch.risk.reasons.map((r) => `\n- \`${r.file}\`: ${r.why}`).join('')}`)
   parts.push(`Built and checked locally by the agent pipeline in clean worktrees${solo ? '' : ', one per story; each story was checked again after it was combined with the others'}.
 Estimated usage: $${cost.toFixed(2)} at API prices
 
@@ -1580,6 +1601,36 @@ Estimated usage: $${cost.toFixed(2)} at API prices
     ['pr', 'create', '--base', batch.base, '--head', batch.branch, '--title', title, '--body-file', '-'],
     { input: parts.join('\n\n') }
   )
+}
+
+/**
+ * Keeps what the Approvals screen shows about a pull request: its risk and its stories.
+ * A held one gets the held label, so it shows on GitHub too.
+ */
+function recordChange(batch, pr, merged, all) {
+  const number = Number(pr.match(/\/pull\/(\d+)/)?.[1]) || 0
+  if (!number) return
+  const risk = batch.risk
+  writeJson(path.join(repo.paths.dir, 'changes', `${number}.json`), {
+    number,
+    url: pr,
+    branch: batch.branch,
+    base: batch.base,
+    at: new Date().toISOString(),
+    level: risk.level,
+    reasons: risk.reasons,
+    kinds: risk.kinds,
+    stories: merged.map((s) => ({ number: s.number, title: s.issue.title, met: s.review?.criteria.filter((c) => c.met).length || 0, criteria: s.review?.criteria.length || 0, fixRounds: s.ctx.stages.filter((x) => x.stage.includes('fix-')).length })),
+    left: all.filter((s) => s.outcome !== 'merged').map((s) => ({ number: s.number, title: s.issue.title, outcome: s.outcome })),
+    costUsd: Number([...new Set([...all.map((s) => s.ctx)])].flatMap((w) => w.stages).reduce((sum, s) => sum + s.costUsd, 0).toFixed(4))
+  })
+  evidence(`pr ${number}`, 'policy', riskLine(risk), { level: risk.level, reasons: risk.reasons, stories: merged.map((s) => s.number) })
+  for (const story of merged) evidence(story.ctx.label, 'opened', `In pull request #${number}`)
+  if (risk.level === 'held') {
+    const added = run('gh', ['pr', 'edit', pr, '--add-label', HELD_LABEL], { cwd: repo.dir })
+    if (!added.ok) log(`could not label ${pr} as held: ${firstLine(added.out)}`)
+    log(`policy: ${pr} is held for your approval: ${risk.reasons.map((r) => `${r.file} (${r.why.toLowerCase()})`).join(', ')}`)
+  }
 }
 
 /** Moves the feature's own issues on once a batch of its sub-stories is over, and says where it stands. */
@@ -1753,6 +1804,7 @@ async function runBatch(issues, base, feature = null) {
         comment(story.number, `The agent pipeline opened ${pr}${solo ? '' : `, which also holds ${numbersOf(merged.filter((s) => s !== story)) || 'no other stories'}`}. It needs a person to review and merge.`)
       }
       log(`done: ${pr} closes ${numbersOf(merged)}`)
+      recordChange(batch, pr, merged, all)
       announce('pr-opened', { pr })
     } catch (error) {
       for (const story of merged) story.outcome = fail(story.ctx, error)
@@ -1768,11 +1820,16 @@ async function runBatch(issues, base, feature = null) {
       if (!pr) run('git', ['branch', '-D', batch.branch], { cwd: repo.dir })
     })
   }
-  // Only a batch in which everything passed is merged without a person.
-  if (pr && repo.cfg.autoMerge && merged.length === all.length) {
+  // Only a batch in which everything passed, and the risk policy allows, is merged without a person.
+  const allIn = merged.length === all.length
+  if (pr && repo.cfg.autoMerge && allIn && mayAutoMerge(repo.cfg.autoMerge, batch.risk?.level || 'normal')) {
     const said = await autoMerge(pr)
     log(`auto-merge: ${firstLine(said)}`)
     if (/merged it automatically/.test(said)) announce('pr-merged', { pr })
+    run('gh', ['pr', 'comment', pr, '--body-file', '-'], { cwd: repo.dir, input: said })
+  } else if (pr && repo.cfg.autoMerge && allIn) {
+    const said = `The agent pipeline did not merge this automatically. ${riskLine(batch.risk)}${batch.risk.level === 'held' ? ' Approve it on the Approvals screen, or send it back.' : ''}`
+    log(`auto-merge: not merging ${pr}: ${riskLine(batch.risk)}`)
     run('gh', ['pr', 'comment', pr, '--body-file', '-'], { cwd: repo.dir, input: said })
   } else if (pr && repo.cfg.autoMerge) {
     const left = all.filter((s) => s.outcome !== 'merged').map((s) => `#${s.number}`)

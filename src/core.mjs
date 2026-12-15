@@ -451,10 +451,19 @@ export default {
   // 'squash' (default), 'merge' or 'rebase'.
   // mergeMethod: 'squash',
 
-  // true: when every story of a batch passes, the pipeline waits for GitHub's
-  // checks and merges the pull request itself, then carries on with the queue.
-  // Nothing but the checks above and the review agent then stands between an
-  // agent and your base branch. Leave it off to merge every pull request yourself.
+  // Every pull request is sorted by risk from its diff: low (only docs, comments
+  // or new tests), normal (ordinary code), or held (it removes or switches off a
+  // test, changes build files, CI, dependencies or lockfiles, the pipeline's own
+  // settings, or a protected path: logins, sessions, payments, migrations,
+  // secrets). Held ones wait for your yes on the Approvals screen.
+  //   protect    more paths to hold, as globs: ['game/economy.go', 'src/billing/**']
+  //   defaults   false: only your own protect list, not the built-in paths
+  // risk: { protect: [] },
+
+  // false: you merge every pull request yourself.
+  // 'low': low-risk ones merge by themselves once GitHub's checks pass.
+  // true: low and normal ones do. Held ones never merge without you, and a batch
+  // with a story left out never merges by itself.
   autoMerge: false,
 
   // The repo's apps, for the UI's previews: "Try it" on a pull request runs them
@@ -559,7 +568,10 @@ export const LABEL = {
   blocked: 'agent:blocked',
   done: 'agent:done'
 }
+/** On a pipeline pull request the risk policy held: it needs the owner's yes in Approvals. */
+export const HELD_LABEL = 'agent:held'
 const LABEL_INFO = {
+  [HELD_LABEL]: ['D93F0B', 'Held by the risk policy: it needs your approval'],
   [LABEL.done]: ['5319E7', 'The agent found this story already done; close it or queue it again'],
   [LABEL.ready]: ['0E8A16', 'Queue this story for the agent pipeline'],
   [LABEL.running]: ['FBCA04', 'The agent pipeline is working on this story'],

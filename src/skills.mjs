@@ -249,7 +249,7 @@ export function clearPending(id) {
 
 // ---------------------------------------------------------------- matching files
 
-function globRegex(glob) {
+export function globRegex(glob) {
   let out = ''
   const g = String(glob).replace(/\\/g, '/').replace(/^\.\//, '')
   for (let i = 0; i < g.length; i++) {

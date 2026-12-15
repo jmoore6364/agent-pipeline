@@ -189,6 +189,11 @@ function Alerts({ alerts, state, repo, fail, toast }) {
               </Button>
             )}
             {a.action === 'setup' && <SetupFix repo={repo} alert={a} start={start} fail={fail} />}
+            {a.action === 'approvals' && (
+              <a href="#approvals" className="flex min-h-11 items-center text-sm font-semibold text-cyan">
+                Open Approvals
+              </a>
+            )}
             {a.action === 'queue' && (
               <a href="#queue" className="flex min-h-11 items-center text-sm font-semibold text-cyan">
                 Open the queue

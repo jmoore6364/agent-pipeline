@@ -4,6 +4,7 @@ import { get, listen, post } from './api.js'
 import { attention, chatBus, notable, parseLog } from './lib.js'
 import { Button, ConfirmButton, Dot, Pill } from './ui.jsx'
 import Agents from './views/Agents.jsx'
+import Approvals from './views/Approvals.jsx'
 import Bridge from './views/Bridge.jsx'
 import Limits from './views/Limits.jsx'
 import Memory from './views/Memory.jsx'
@@ -16,6 +17,7 @@ import Usage from './views/Usage.jsx'
 const VIEWS = [
   { id: 'bridge', name: 'Bridge', view: Bridge },
   { id: 'queue', name: 'Queue', view: Queue },
+  { id: 'approvals', name: 'Approvals', view: Approvals },
   { id: 'agents', name: 'Agents', view: Agents },
   { id: 'skills', name: 'Skills', view: Skills },
   { id: 'memory', name: 'Memory', view: Memory },
@@ -418,6 +420,7 @@ export default function App() {
               }`}
             >
               {String(i + 1).padStart(2, '0')} · {v.name}
+              {v.id === 'approvals' && repo?.approvals?.length ? ` · ${repo.approvals.length}` : ''}
             </a>
           ))}
         </div>

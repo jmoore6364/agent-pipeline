@@ -26,10 +26,27 @@ While a pull request from the pipeline is open, queued stories wait until you me
 ### Merging
 
 - **Merge button:** the UI lists the pipeline's open pull requests with a Merge button. It merges with the repo's `mergeMethod` (squash by default) and deletes the branch.
-- **Automatic:** set `autoMerge: true` in a repo's config and the pipeline merges a pull request itself when every story of its batch passed. It first waits for GitHub's own checks on the pull request, if there are any, and leaves the pull request to you if they fail. A batch that left a blocked story out is never merged automatically.
+- **Approvals:** the Approvals screen lists the pipeline's open pull requests, held ones first with the reason, each with its evidence. **Approve** merges it; **Send back** puts your note on each of its stories as a comment the agents read, queues them again and closes the pull request.
+- **Automatic:** set `autoMerge: 'low'` in a repo's config to merge only low-risk pull requests by themselves, or `autoMerge: true` for low and normal ones. The pipeline merges one itself when every story of its batch passed and the risk policy allows it. It first waits for GitHub's own checks on the pull request, if there are any, and leaves the pull request to you if they fail. A batch that left a blocked story out is never merged automatically.
 - **Required checks or reviews on the base branch:** if GitHub refuses the merge until they are met, the pull request is set to merge by itself when they are (this needs "Allow auto-merge" in the repo's settings).
 
-With `autoMerge` on, nothing but your checks and the review agent stands between an agent and your base branch.
+With `autoMerge` on, nothing but your checks, the review agent and the risk policy stands between an agent and your base branch.
+
+### Risk
+
+Every pull request is sorted from its diff when it is opened:
+
+| Level | When | What happens |
+|---|---|---|
+| Low | Only docs, comments, or tests added | Merges by itself with `autoMerge: 'low'` or `true` |
+| Normal | An ordinary code change | Waits for you; merges by itself only with `autoMerge: true` |
+| Held | A test removed or switched off; build files, CI, dependencies or a lockfile; the pipeline's or agents' own settings; a protected path (logins, sessions, payments, migrations, secrets, and your `risk.protect` globs) | Labelled `agent:held`, never merges by itself, and the reason is on the Approvals screen and in the pull request |
+
+The rules read only paths and changed lines. They pick out what deserves a closer look; they do not judge the code.
+
+### Evidence
+
+Each repo keeps an evidence log, `runs/<repo>/evidence.jsonl`: when a story's worktree was made and from which commit, each round of checks, each review and how many criteria it met, packages it asked for, hosts the package gate refused, the risk policy's decision, and what you approved, sent back or merged. Each line carries the hash of the one before, so a line changed or removed later shows on the Evidence log tab. Anyone who can write the file could still rewrite the whole chain; it records, it does not lock.
 
 ### Features
 
@@ -182,7 +199,8 @@ release: {
 | `worktreeRoot`, `baseBranch`, `model` | Overrides for where worktrees go, the branch to build from, and the model |
 | `models` | `{ plan, implement, review }`: a model for each kind of stage, in place of `model` |
 | `mergeMethod` | `squash` (default), `merge` or `rebase`, for the Merge button and for `autoMerge` |
-| `autoMerge` | `true`: the pipeline merges a pull request itself when every story of its batch passed. Off by default |
+| `autoMerge` | `'low'`: low-risk pull requests merge by themselves; `true`: low and normal ones. Held ones never do. Off by default |
+| `risk` | `{ protect: [globs] }` holds changes to more paths; `defaults: false` drops the built-in ones |
 
 A runner refuses to start on a repo with no checks.
 

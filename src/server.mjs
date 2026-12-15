@@ -19,6 +19,7 @@ import {
 import { cancelJob, jobLog, logTail, promote, reconcileJobs, releaseOverview, releaseSettings, releaseState, startJob } from './release.mjs'
 import { closePull, dependabotOverview, storyFor } from './dependabot.mjs'
 import { deleteSession, getSession, listMessages, listSessions } from './db.mjs'
+import { approvalsFor, evidenceState, noteEvidence } from './approvals.mjs'
 import { deleteMemory, memories, proposalBody, proposals, saveMemory, updateProposal } from './knowledge.mjs'
 import {
   ADD_ON_STAGES, DEFAULT_SKILL_SETTINGS, EVENTS, LABEL_PREFIX, NAME, OUTPUTS, appliesTo, clearPending, cleanSettings, deleteDraft,
@@ -26,7 +27,7 @@ import {
   runDirFor, saveSharedSkill, saveSkillSettings, skillSpentToday, spawnDraft, spawnSkill, updateDraft, writeDraftSkill
 } from './skills.mjs'
 import {
-  CONFIG_NAME, HOME, LABEL, PIPELINE_BRANCH, addRepo, storyCriteria, ensureLabels, ensureLabelsAsync, ghAsync, isWindows, killTree, runAsync,
+  CONFIG_NAME, HELD_LABEL, HOME, LABEL, PIPELINE_BRANCH, addRepo, storyCriteria, ensureLabels, ensureLabelsAsync, ghAsync, isWindows, killTree, runAsync,
   loadRepoConfig, mergePr, pidAlive, readJson, removeRepo, repoPaths, repos, run, runnerPid, saveSettings, setLabel, settings, spentToday, subIssueCounts,
   spawnUnlinked, starterConfig, subIssueCountsArgs, swapLabel, tail, taskListRefs, writeJson
 } from './core.mjs'
@@ -68,7 +69,7 @@ let me
 
 function issuesFor(repo) {
   let entry = issueCache.get(repo.name)
-  if (!entry) issueCache.set(repo.name, (entry = { at: 0, issues: [], prs: [], error: '', loading: false, edits: 0 }))
+  if (!entry) issueCache.set(repo.name, (entry = { at: 0, issues: [], prs: [], cfg: {}, error: '', loading: false, edits: 0 }))
   if (!entry.loading && Date.now() - entry.at > 20_000) {
     entry.loading = true
     loadIssues(repo, entry)
@@ -87,8 +88,10 @@ async function loadIssues(repo, entry) {
       ghAsync(repo.path, ['issue', 'list', '--state', 'open', '--limit', '200', '--json', 'number,title,labels,author,body,url']),
       // Sub-issue links are extra: without them a feature can still list its sub-stories as a task list.
       ghAsync(repo.path, subIssueCountsArgs(repo.name)).then(subIssueCounts, () => new Map()),
-      ghAsync(repo.path, ['pr', 'list', '--state', 'open', '--limit', '100', '--json', 'number,title,url,headRefName,baseRefName,isDraft,isCrossRepository,author'])
+      ghAsync(repo.path, ['pr', 'list', '--state', 'open', '--limit', '100', '--json', 'number,title,url,headRefName,headRefOid,baseRefName,isDraft,isCrossRepository,author,labels,body'])
     ])
+    // The repo's risk policy, for sorting pull requests the runner did not sort itself.
+    entry.cfg = await loadRepoConfig(repo.path).catch(() => entry.cfg)
     // Every open pull request that is ready, the pipeline's own first. Only the
     // pipeline's hold the queue; one from a fork never gets a preview, since that
     // would run someone else's code on this machine.
@@ -102,7 +105,10 @@ async function loadIssues(repo, entry) {
         into: pr.baseRefName,
         pipeline: PIPELINE_BRANCH.test(pr.headRefName),
         fork: Boolean(pr.isCrossRepository),
-        author: pr.author?.login || ''
+        author: pr.author?.login || '',
+        head: pr.headRefOid,
+        held: (pr.labels || []).some((l) => l.name === HELD_LABEL),
+        closes: [...new Set([...String(pr.body || '').matchAll(/\bcloses #(\d+)/gi)].map((m) => Number(m[1])))]
       }))
       .sort((a, b) => b.pipeline - a.pipeline || a.number - b.number)
     issues = JSON.parse(list)
@@ -385,6 +391,42 @@ function searchRuns(repo, query) {
   return hits
 }
 
+/**
+ * Approvals: approve (merge it, for a held one with your yes on record) or send it back:
+ * the note goes on each of its stories, which are queued again, and the pull request is closed.
+ */
+async function decide(repo, number, action, note = '') {
+  const entry = issueCache.get(repo.name)
+  const pr = entry?.prs.find((p) => p.number === number)
+  if (!pr?.pipeline) throw new Error('That is not an open pull request from the pipeline.')
+  if (action === 'approve') {
+    noteEvidence(repo.name, `pr ${number}`, 'approved', `Approved by you${pr.held ? ', over the hold' : ''}${note ? `: ${note}` : ''}`)
+    if (pr.held) await ghAsync(repo.path, ['pr', 'edit', String(number), '--remove-label', HELD_LABEL]).catch(() => {})
+    return mergePull(repo, number)
+  }
+  if (action !== 'send-back') throw new Error('Unknown action.')
+  const why = String(note || '').trim().slice(0, 5000)
+  if (!why) throw new Error('Say what to change: the agents get your note.')
+  const stories = pr.closes.length ? pr.closes : []
+  if (!stories.length) throw new Error(`#${number} does not say which stories it closes, so there is nothing to send them back to. Close it on GitHub instead.`)
+  for (const story of stories) {
+    await ghAsync(repo.path, ['issue', 'comment', String(story), '--body-file', '-'], { input: `Sent back from pull request #${number}:\n\n${why}` })
+  }
+  await ghAsync(repo.path, ['pr', 'close', String(number), '--delete-branch', '--comment', `Sent back by the owner; the stories are queued again with this note:\n\n${why}`])
+  if (!labelsReady.has(repo.name)) {
+    await ensureLabelsAsync(repo.path)
+    labelsReady.add(repo.name)
+  }
+  for (const story of stories) setLabel(repo.path, story, LABEL.ready)
+  noteEvidence(repo.name, `pr ${number}`, 'sent-back', `Sent back by you: ${why}`, { stories })
+  for (const story of stories) noteEvidence(repo.name, `#${story}`, 'sent-back', `Sent back from #${number}: ${firstLineOf(why)}`)
+  entry.prs = entry.prs.filter((p) => p.number !== number)
+  forget(repo)
+  return { stories }
+}
+
+const firstLineOf = (text) => String(text).trim().split('\n')[0].slice(0, 200)
+
 /** The Merge button: merges one of the repo's open pull requests with the repo's merge method. */
 async function mergePull(repo, number) {
   const entry = issueCache.get(repo.name)
@@ -397,6 +439,7 @@ async function mergePull(repo, number) {
   }
   const cfg = await loadRepoConfig(repo.path)
   const how = await mergePr(repo.path, number, cfg.mergeMethod || 'squash')
+  noteEvidence(repo.name, `pr ${number}`, how === 'merged' ? 'merged' : 'merging', how === 'merged' ? 'Merged by you' : 'You asked GitHub to merge it once its requirements are met')
   if (how === 'merged') {
     entry.prs = entry.prs.filter((pr) => pr.number !== number)
     fireEvent(repo, 'pr-merged', { pr: number })
@@ -781,6 +824,7 @@ function state() {
         log: existsSync(paths.log) ? tail(readFileSync(paths.log, 'utf8').slice(-40_000), 60) : '',
         issues,
         prs,
+        approvals: approvalsFor(repo, prs, issuesFor(repo).cfg, issues),
         issuesLoaded: at > 0,
         error,
         runs: runsFor(repo),
@@ -1062,6 +1106,10 @@ async function api(req, url) {
     case 'POST /api/queue':
       await queueIssue(findRepo(body.repo), Number(body.issue), Boolean(body.queued))
       return {}
+    case 'POST /api/approvals':
+      return decide(findRepo(body.repo), Number(body.number), String(body.action || ''), body.note)
+    case 'GET /api/evidence':
+      return evidenceState(findRepo(url.searchParams.get('repo')).name)
     case 'POST /api/merge':
       return mergePull(findRepo(body.repo), Number(body.number))
     case 'POST /api/previews':
