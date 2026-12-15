@@ -422,7 +422,8 @@ const READ_ONLY = { tools: READ_ONLY_TOOLS, allowed: READ_ONLY_ALLOWED }
 // ---------------------------------------------------------------- the box
 
 /** The commands an agent may run, as it has to type them: through `box` in a repo that has one. */
-const runnable = (commands) => (repo.cfg.box ? boxed(commands) : commands)
+const runnable = (commands) =>
+  repo.cfg.box ? boxed([...commands, ...(commands.length && boxSettings(repo.cfg).packages === 'rules' ? ['add *'] : [])]) : commands
 
 /** The worktree's box, or null. A preview is started by a person and needs its ports, so it stays outside. */
 const boxOf = (ctx, tools = ctx.tools || []) =>
@@ -434,9 +435,21 @@ const boxNote = (commands) =>
     ? `
 - Those commands run in a Linux container that gets a copy of this worktree. Type \`box\` in
   front, as listed, also where other instructions leave it out. Files a command changes are
-  copied back here. The container has no network and cannot install packages. If the work
-  needs a package the project does not have, do not work around it: do the rest, and add
-  "Needs package: <name>, because <why>" to notDone (or to your summary).`
+  copied back here. The container has no network.${
+    boxSettings(repo.cfg).packages === 'rules'
+      ? `
+  If the work needs a package the project does not have, ask for it by name, one at a time:
+  \`box add npm:<name>\`, \`box add pip:<name>\` or \`box add go:<module>\` (add @<version> to
+  pin one). It must exist, be at least ${boxSettings(repo.cfg).packageAgeDays} days old and have no known
+  vulnerabilities. Do not guess names: a refused request is recorded. A package that changes
+  the manifest or lockfile holds the pull request for the owner, so only add what the story
+  really needs. If it is refused, do the rest and add "Needs package: <name>, because <why>"
+  to notDone.`
+      : `
+  It cannot install packages. If the work needs a package the project does not have, do not
+  work around it: do the rest, and add "Needs package: <name>, because <why>" to notDone
+  (or to your summary).`
+  }`
     : ''
 
 /** Waits for one of the `maxAgents` slots, which all repos share. */
@@ -567,7 +580,7 @@ async function agent(ctx, name, prompt, { schema, tools, allowed, resume, usedTh
       cwd: ctx.worktree,
       input: prompt,
       baseEnv: agentEnv(),
-      env: box && allowed.includes('Bash(box ') ? agentBoxEnv(box, { giveBack: tools === WRITE_TOOLS }) : {},
+      env: box && allowed.includes('Bash(box ') ? agentBoxEnv(box, { giveBack: tools === WRITE_TOOLS, repo: repo.name, key: ctx.label }) : {},
       timeoutMs: 60 * 60 * 1000
     })
     writeFileSync(path.join(ctx.runDir, `${stage}.raw.json`), result.stdout || result.out)

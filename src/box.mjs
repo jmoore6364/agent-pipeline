@@ -47,7 +47,9 @@ const sha = (text) => createHash('sha256').update(text).digest('hex')
 /** A repo's `box` config, checked and with defaults, or null when it has none. */
 export function boxSettings(cfg) {
   if (!cfg.box) return null
-  const b = { memoryGb: 2, cpus: 2, busy: 2, registries: [], installScripts: false, env: {}, ...cfg.box }
+  const b = { memoryGb: 2, cpus: 2, busy: 2, registries: [], installScripts: false, env: {}, packages: 'rules', packageAgeDays: 7, ...cfg.box }
+  if (!['rules', 'report'].includes(b.packages)) throw new Error("box.packages must be 'rules' (agents may add packages that pass them) or 'report' (they only say what they need).")
+  if (!(Number(b.packageAgeDays) >= 0)) throw new Error('box.packageAgeDays must be a number of days.')
   if (typeof b.image !== 'string' || !/^\w[\w./:@-]*$/.test(b.image)) throw new Error("box.image must name a Docker image, for example 'node:22-bookworm'.")
   for (const key of ['memoryGb', 'cpus', 'busy']) if (!(Number(b[key]) > 0)) throw new Error(`box.${key} must be a number above 0.`)
   for (const host of b.registries) if (!/^[a-z0-9-]+(\.[a-z0-9-]+)+$/.test(host)) throw new Error(`box.registries takes host names such as 'npm.example.com', not "${host}".`)
@@ -94,6 +96,8 @@ export function makeBox(cfg, worktree, { env = {}, tools = [] } = {}) {
     busy: Number(b.busy),
     registries: [...REGISTRIES, ...b.registries],
     installScripts: Boolean(b.installScripts),
+    packages: b.packages,
+    packageAgeDays: Number(b.packageAgeDays),
     env
   }
 }
@@ -433,12 +437,52 @@ export const AGENT_ARGS = [
 ]
 
 /** What an agent's environment needs for the `box` command. `giveBack: false` for an agent that may only read. */
-export function agentBoxEnv(box, { giveBack }) {
+export function agentBoxEnv(box, { giveBack, repo = '', key = '' }) {
   const file = path.join(DIR, `${box.name}${giveBack ? '' : '-read'}.json`)
-  writeJson(file, { ...box, giveBack })
-  const key = Object.keys(process.env).find((k) => k.toLowerCase() === 'path') || 'PATH'
+  writeJson(file, { ...box, giveBack, repo, key })
+  const pathKey = Object.keys(process.env).find((k) => k.toLowerCase() === 'path') || 'PATH'
   // Claude Code gives a command two minutes by default. One may wait its turn first, so five; a hung test should not cost more.
-  return { AGENT_PIPELINE_BOX: file, BASH_DEFAULT_TIMEOUT_MS: '300000', [key]: `${SHIM_DIR}${path.delimiter}${process.env[key] || ''}` }
+  return { AGENT_PIPELINE_BOX: file, BASH_DEFAULT_TIMEOUT_MS: '300000', [pathKey]: `${SHIM_DIR}${path.delimiter}${process.env[pathKey] || ''}` }
+}
+
+/**
+ * `box add npm:left-pad`: the package rules decide (see packages.mjs), then it is
+ * installed in the box with the registries open. Every answer goes in the evidence log.
+ */
+async function addPackage(box, specs) {
+  const { checkPackage, installCommand, parseRequest } = await import('./packages.mjs')
+  const { addEvidence } = await import('./evidence.mjs')
+  const note = (text) => box.repo && addEvidence(box.repo, box.key || 'box', 'package', text)
+  if (box.packages === 'report') {
+    console.error('[box] This repo does not let agents add packages. Do the rest, and say in your report: "Needs package: <name>, because <why>".')
+    return 1
+  }
+  if (specs.length !== 1) {
+    console.error('[box] Ask for one package at a time: box add npm:<name>, box add pip:<name> or box add go:<module>, with @<version> if you need one.')
+    return 2
+  }
+  let request
+  try {
+    request = parseRequest(specs[0])
+  } catch (error) {
+    console.error(`[box] ${error.message}`)
+    return 2
+  }
+  const verdict = await checkPackage(request, { minDays: box.packageAgeDays ?? 7 })
+  if (!verdict.ok) {
+    console.error(`[box] Refused: ${verdict.why}`)
+    note(`Refused ${request.kind}:${request.name}${request.version ? `@${request.version}` : ''}: ${verdict.why}`)
+    return 1
+  }
+  console.error(`[box] ${verdict.why} Installing it${box.giveBack ? '' : ' for this run only'}, with install scripts off.`)
+  const result = await runInBox(box, installCommand(request, verdict.version, { forRun: !box.giveBack }), { install: true, giveBack: box.giveBack, stream: true })
+  if (!result.ok) {
+    note(`Install of ${request.kind}:${request.name}@${verdict.version} failed`)
+    return result.code ?? 1
+  }
+  note(`Added ${request.kind}:${request.name}@${verdict.version}${box.giveBack ? '' : ' for this run only'}: ${verdict.why}`)
+  if (result.changed.length) console.error(`[box] Changed, and copied to your worktree: ${result.changed.join(', ')}. A change to the manifest or lockfile holds the pull request for the owner's approval.`)
+  return 0
 }
 
 /** The `box` command itself (`agent-pipeline box -- <command>`), as an agent runs it. Resolves to its exit code. */
@@ -448,6 +492,7 @@ export async function boxCommand(command) {
   if (!box) throw new Error('There is no box here. The pipeline sets one up for the agents of a repo with `box` in its config.')
   process.on('exit', killBoxes)
   for (const signal of ['SIGINT', 'SIGTERM']) process.on(signal, () => process.exit(130))
+  if (command[0] === 'add') return addPackage(box, command.slice(1))
   const result = await runInBox(box, command, { giveBack: box.giveBack, stream: true })
   if (result.changed.length) console.error(`[box] Changed by the command, and copied to your worktree: ${result.changed.join(', ')}`)
   if (result.refused.length) console.error(`[box] Not copied back: ${result.refused.slice(0, 10).join(', ')}`)
