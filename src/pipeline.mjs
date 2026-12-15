@@ -59,13 +59,14 @@ const MAX_BATCH = 10 // stories in one batch, and so in one pull request
 const LIMIT_RETRY_MINUTES = 15
 const USAGE_LIMIT = /usage limit|rate.?limit|limit reached|hit your .{0,20}limit|out of extra usage/i
 
+// Blocked, AlreadyDone and Halt are exported for the tests in test/, which throw them at the scheduler.
 /** The story cannot go on; it is labelled blocked and the rest of the batch carries on. */
-class Blocked extends Error {}
+export class Blocked extends Error {}
 /** The implementer found the story already done: labelled agent:done for the owner to close, not blocked. */
-class AlreadyDone extends Blocked {}
+export class AlreadyDone extends Blocked {}
 const ALREADY_DONE = /already (fully |been )?(implemented|done|in place|fixed|exists|present|handled|covered|on this branch|does)|nothing (left )?to (do|change|implement)|no (code )?change(s)? (is |are |was |were )?(needed|required|made)/i
 /** Stops the whole runner, not just the story: a spend cap or the plan's usage limit was reached. */
-class Halt extends Error {
+export class Halt extends Error {
   constructor(message, usageLimit = false) {
     super(message)
     this.usageLimit = usageLimit
@@ -454,7 +455,7 @@ async function agentSlot(ctx, stage) {
  * install packages; only this script publishes.
  */
 /** What the caps leave for an agent run now. `usedThisStage` is what a cut-off run of the same stage already spent. */
-function room(ctx, usedThisStage = 0) {
+export function room(ctx, usedThisStage = 0) { // exported for test/budgets.test.mjs
   const s = settings()
   const spent = ctx.stages.reduce((sum, st) => sum + st.costUsd, 0)
   return {
@@ -505,7 +506,8 @@ const CARRY_ON = `You were stopped part way through by a spending limit, and it 
 Carry on with the same task from where you stopped. Do not start again. When you are done,
 give your final answer in the required format.`
 
-async function agent(ctx, name, prompt, { schema, tools, allowed, resume, usedThisStage = 0, capUsd = Infinity, noWait = false, model: chosen = '', addDirs = [], boxTools }) {
+// Exported for test/budgets.test.mjs, which checks the daily cap stops it before any agent starts.
+export async function agent(ctx, name, prompt, { schema, tools, allowed, resume, usedThisStage = 0, capUsd = Infinity, noWait = false, model: chosen = '', addDirs = [], boxTools }) {
   const stage = `${ctx.prefix}${name}`
   // A skill run has one cap for all its stages, and nobody waits on it for a higher one.
   if (ctx.capUsd !== undefined) {
@@ -1197,23 +1199,27 @@ function writeSummary(ctx, outcome, detail) {
   })
 }
 
+/**
+ * What a story that did not make it ends as. Taken out of `fail` unchanged, so the
+ * tests can check it without GitHub: a Halt puts the story back, it never blocks it.
+ */
+export const outcomeFor = (error, number) => (error instanceof Halt ? 'halted' : error instanceof AlreadyDone && number ? 'done' : 'blocked')
+
 /** A story did not make it: back in the queue after a Halt, blocked with a comment otherwise. */
 function fail(ctx, error) {
   const number = ctx.issue.number
   const detail = error.message
-  let outcome = 'blocked'
-  if (error instanceof Halt) {
+  const outcome = outcomeFor(error, number)
+  if (outcome === 'halted') {
     // Not the story's fault: put it back in the queue. The runner stops.
     halt ??= error
-    outcome = 'halted'
     log(`${ctx.label} halted: ${firstLine(detail)}`)
     try {
       label(number, LABEL.ready)
     } catch (inner) {
       log(`could not update issue #${number}: ${inner.message}`)
     }
-  } else if (error instanceof AlreadyDone && number) {
-    outcome = 'done'
+  } else if (outcome === 'done') {
     log(`${ctx.label} already done: ${firstLine(detail)}`)
     try {
       label(number, LABEL.done)
@@ -1306,6 +1312,20 @@ function clearWip(ctx) {
 // ---------------------------------------------------------------- one story
 
 /**
+ * Merges the batch branch into a story's worktree. Returns '' when it merged, or
+ * why not, with the merge aborted. Taken out of `land` unchanged so test/land.test.mjs
+ * can run it on a real repo without a runner; `hooks` is only passed by the tests.
+ */
+export async function mergeBatchInto(worktree, batchBranch, hooks = noHooks()) {
+  const merge = await gitLock(() => run('git', [...hooks, 'merge', '--no-edit', batchBranch], { cwd: worktree }))
+  if (!merge.ok) {
+    run('git', ['merge', '--abort'], { cwd: worktree })
+    return `it conflicts with work merged earlier in the batch.\n\n\`\`\`\n${tail(merge.out, 15)}\n\`\`\``
+  }
+  return ''
+}
+
+/**
  * Brings a story that passed into the batch branch. Returns '' when it is in, or
  * why it does not combine with what the other stories merged in the meantime.
  * Runs under the batch's lock, one story at a time.
@@ -1317,11 +1337,8 @@ async function land(ctx, batch, report) {
     // Other stories were merged since this one was cut. What passed alone has to pass with them.
     log(`${ctx.label} combining with the batch`)
     stageNow(ctx, 'combine')
-    const merge = await gitLock(() => run('git', [...noHooks(), 'merge', '--no-edit', batch.branch], { cwd: ctx.worktree }))
-    if (!merge.ok) {
-      run('git', ['merge', '--abort'], { cwd: ctx.worktree })
-      return `it conflicts with work merged earlier in the batch.\n\n\`\`\`\n${tail(merge.out, 15)}\n\`\`\``
-    }
+    const conflict = await mergeBatchInto(ctx.worktree, batch.branch)
+    if (conflict) return conflict
     await setup(ctx) // the merged work may have changed the dependencies
     const checks = await verify(ctx, 'combine')
     if (!checks.ok) return `the checks fail once it is combined with the rest of the batch.\n\n${checks.report}`
@@ -1400,14 +1417,14 @@ const numbersOf = (stories) => stories.map((s) => `#${s.number}`).join(', ')
  * This is only an order (`after`). A story that fails does not take the next one with it,
  * unless the planner said that one builds on it (`dependsOn`).
  */
-function chain(stories) {
+export function chain(stories) { // exported, with applySplit and runStories, for test/schedule.test.mjs
   stories.forEach((story, i) => {
     story.after = i ? [stories[i - 1].number] : []
   })
 }
 
 /** Takes the planner's split, and makes sure no two stories that edit the same file run at once. */
-function applySplit(stories, plan) {
+export function applySplit(stories, plan) {
   const inBatch = new Map(stories.map((s) => [s.number, s]))
   for (const story of stories) {
     const entry = (plan.stories || []).find((p) => p.number === story.number) || {}
@@ -1473,8 +1490,11 @@ async function planBatch(batch, ctx, stories) {
   }
 }
 
-/** Runs the stories, as many at once as `maxAgents` and their dependencies allow. */
-function runStories(batch, stories) {
+/**
+ * Runs the stories, as many at once as `maxAgents` and their dependencies allow.
+ * `start`, `block` and `halted` are only passed by the tests, to stand in for the agents and GitHub.
+ */
+export function runStories(batch, stories, { start = (story) => runStory(story, batch), block = fail, halted = () => halt } = {}) {
   const waiting = new Map(stories.map((s) => [s.number, s]))
   const running = new Set()
   const merged = new Set()
@@ -1483,14 +1503,14 @@ function runStories(batch, stories) {
   return new Promise((done) => {
     const pump = () => {
       let again = true
-      while (again && !halt) {
+      while (again && !halted()) {
         again = false
         for (const story of waiting.values()) {
           const lost = story.dependsOn.find((n) => failed.has(n))
           if (lost) {
             waiting.delete(story.number)
             failed.add(story.number)
-            story.outcome = fail(story.ctx, new Blocked(`This story builds on #${lost}, which did not finish. Unblock #${lost} and queue both again.`))
+            story.outcome = block(story.ctx, new Blocked(`This story builds on #${lost}, which did not finish. Unblock #${lost} and queue both again.`))
             again = true
             continue
           }
@@ -1499,7 +1519,7 @@ function runStories(batch, stories) {
           if (!story.after.every((n) => merged.has(n) || failed.has(n))) continue
           waiting.delete(story.number)
           running.add(story.number)
-          runStory(story, batch).then((outcome) => {
+          start(story).then((outcome) => {
             story.outcome = outcome
             running.delete(story.number)
             ;(outcome === 'merged' ? merged : failed).add(story.number)
@@ -1508,7 +1528,7 @@ function runStories(batch, stories) {
         }
       }
       if (running.size > 0) return
-      if (waiting.size > 0 && !halt) {
+      if (waiting.size > 0 && !halted()) {
         // Nothing is running and nothing can start: the dependencies go in a circle.
         const next = waiting.values().next().value
         log(`#${next.number} starts without waiting for ${[...next.dependsOn, ...next.after].map((n) => `#${n}`).join(', ')}: they wait for each other`)
@@ -2514,7 +2534,7 @@ async function waitForUsageLimit() {
 }
 
 /** How many queued stories the next batch may take. */
-function batchSize() {
+export function batchSize() { // exported for test/budgets.test.mjs
   const s = settings()
   return s.useApiKey ? Math.max(1, Math.min(MAX_BATCH, s.maxStoriesPerDay - spentToday().stories)) : MAX_BATCH
 }
