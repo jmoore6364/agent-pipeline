@@ -406,16 +406,22 @@ export function fireEvent(repo, event, input) {
 
 const draftFile = (id) => path.join(DRAFT_DIR, `${id}.json`)
 
+/** A draft saved before a setting existed has no value for it, and the settings form reads every one. */
+const loadDraft = (file) => {
+  const draft = readJson(file, null)
+  return draft?.settings ? { ...draft, settings: { ...DEFAULT_SKILL_SETTINGS, ...draft.settings } } : draft
+}
+
 export function readDraft(id) {
   if (!/^[a-f0-9]{8,}$/.test(id)) return null
-  return readJson(draftFile(id), null)
+  return loadDraft(draftFile(id))
 }
 
 export function listDrafts() {
   try {
     return readdirSync(DRAFT_DIR)
       .filter((f) => f.endsWith('.json'))
-      .map((f) => readJson(path.join(DRAFT_DIR, f), null))
+      .map((f) => loadDraft(path.join(DRAFT_DIR, f)))
       .filter(Boolean)
       .map((d) =>
         d.status === 'drafting' && d.pid && !pidAlive(Number(d.pid))
