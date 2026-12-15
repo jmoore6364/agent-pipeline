@@ -442,7 +442,7 @@ export default {
   //                   check's env. The env file does not go in: give test values
   //   registries      more hosts setup may download from
   //   installScripts  true: let npm packages run their install scripts
-  //   packages        'rules' (default): agents may `box add npm:<name>` a package that exists,
+  //   packages        'rules' (default): agents may run "box add npm:<name>" for a package that exists,
   //                   is a week old and has no known vulnerabilities; 'report': they only say what they need
   //   packageAgeDays  how old a version must be (7)
   // box: { image: 'node:22-bookworm' },

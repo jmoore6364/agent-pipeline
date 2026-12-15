@@ -246,7 +246,7 @@ test('a circle is not broken while something is still running', async () => {
 
 // The circle here is #2 <-> #3; #1 only depends on #2. Breaking the circle at #1, the
 // first story waiting, starts #1 before #2 is merged, though #1 is not in the circle.
-test('a story that only hangs off a circle still waits for its dependency', { todo: 'runStories breaks a circle at the first waiting story, which may not be in it' }, async () => {
+test('a story that only hangs off a circle still waits for its dependency', async () => {
   const stories = [story(1, { dependsOn: [2] }), story(2, { dependsOn: [3] }), story(3, { dependsOn: [2] })]
   const { events } = await schedule(stories)
   before(events, 'merged 2', 'start 1')
@@ -283,4 +283,28 @@ test('a halt does not break a circle: the stories in it stay waiting for the nex
   assert.deepEqual(events, ['start 1', 'halted 1'])
   assert.deepEqual(stories.map((s) => s.outcome), ['halted', '', ''])
   assert.ok(!lines.some((l) => l.includes('starts without waiting')))
+})
+
+test('a dependency found already done counts as there to build on', async () => {
+  const stories = [story(1), story(2, { dependsOn: [1] })]
+  const { events } = await schedule(stories, { outcomes: { 1: 'done' } })
+  assert.ok(!events.includes('blocked 2'), events.join(' | '))
+  before(events, 'done 1', 'start 2')
+})
+
+test('a story that throws is blocked, and the batch still finishes', async () => {
+  const stories = [story(1), story(2)]
+  const events = []
+  const start = async (s) => {
+    events.push(`start ${s.number}`)
+    if (s.number === 1) throw new Error('writing the summary failed')
+    return 'merged'
+  }
+  const block = (ctx, error) => {
+    events.push(`blocked ${ctx.issue.number}: ${error.message}`)
+    return 'blocked'
+  }
+  await runStories({}, stories, { start, block, halted: () => null })
+  assert.deepEqual(stories.map((s) => s.outcome), ['blocked', 'merged'])
+  assert.ok(events.includes('blocked 1: writing the summary failed'))
 })

@@ -1443,7 +1443,7 @@ const normalPath = (file) => String(file).replace(/\\/g, '/').replace(/^\.\//, '
 const numbersOf = (stories) => stories.map((s) => `#${s.number}`).join(', ')
 
 /**
- * One after another, in number order: the fallback when the batch cannot be split safely.
+ * One after another, in the order given: the fallback when the batch cannot be split safely.
  * This is only an order (`after`). A story that fails does not take the next one with it,
  * unless the planner said that one builds on it (`dependsOn`).
  */
@@ -1549,18 +1549,43 @@ export function runStories(batch, stories, { start = (story) => runStory(story, 
           if (!story.after.every((n) => merged.has(n) || failed.has(n))) continue
           waiting.delete(story.number)
           running.add(story.number)
-          start(story).then((outcome) => {
-            story.outcome = outcome
-            running.delete(story.number)
-            ;(outcome === 'merged' ? merged : failed).add(story.number)
-            pump()
-          })
+          // A story that throws, even while recording its own failure, must not leave the batch waiting forever.
+          Promise.resolve()
+            .then(() => start(story))
+            .catch((error) => {
+              try {
+                return block(story.ctx, error)
+              } catch {
+                return 'blocked'
+              }
+            })
+            .then((outcome) => {
+              story.outcome = outcome
+              running.delete(story.number)
+              // Work found already done is there to build on, like merged work.
+              ;(outcome === 'merged' || outcome === 'done' ? merged : failed).add(story.number)
+              pump()
+            })
         }
       }
       if (running.size > 0) return
       if (waiting.size > 0 && !halted()) {
         // Nothing is running and nothing can start: the dependencies go in a circle.
-        const next = waiting.values().next().value
+        // Break it at a story in the circle, so one that only hangs off it still waits.
+        const waitsOn = (s) => [...s.dependsOn, ...s.after].filter((n) => waiting.has(n))
+        const inCircle = (s) => {
+          const seen = new Set()
+          const walk = [...waitsOn(s)]
+          while (walk.length) {
+            const n = walk.pop()
+            if (n === s.number) return true
+            if (seen.has(n)) continue
+            seen.add(n)
+            walk.push(...waitsOn(waiting.get(n)))
+          }
+          return false
+        }
+        const next = [...waiting.values()].find(inCircle) || waiting.values().next().value
         log(`#${next.number} starts without waiting for ${[...next.dependsOn, ...next.after].map((n) => `#${n}`).join(', ')}: they wait for each other`)
         next.dependsOn = []
         next.after = []
