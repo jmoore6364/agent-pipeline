@@ -1098,6 +1098,7 @@ async function lookRound(id, question) {
     // Always answered in its thread: you asked for it.
     await sendTo(look.threadId, answerMessage(done))
   } catch (error) {
+    console.error(`Look into it (${look.repo}): ${error.message}`)
     await say(look.threadId, `Could not look into it: ${String(error.message).split('\n')[0]}`)
   }
 }

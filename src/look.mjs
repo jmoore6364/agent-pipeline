@@ -102,7 +102,9 @@ async function round(id, question) {
       '-p', '--output-format', 'json', '--json-schema', JSON.stringify(SCHEMA),
       '--permission-mode', 'dontAsk', '--tools', 'Read,Glob,Grep,Bash',
       '--allowedTools', 'Read,Glob,Grep,Bash(git log *),Bash(git show *),Bash(git diff *),Bash(git blame *)',
-      '--max-budget-usd', String(cap), '--add-dir', repoPaths(repo.name).dir
+      '--max-budget-usd', String(cap), '--add-dir', repoPaths(repo.name).dir,
+      // Its own model: the CLI's default may be one whose first step alone costs more than the cap.
+      '--model', settings().discord?.lookModel || 'claude-sonnet-5-5'
     ]
     const result = await runAsync('claude', args, { cwd: repo.path, input: prompt(look, question, repo), baseEnv: agentEnv(), timeoutMs: 20 * 60_000 })
     let out

@@ -1,7 +1,7 @@
 // Discord: connect the bot, pair a channel, and choose what it sends.
 import { useEffect, useState } from 'react'
 import { post } from './api.js'
-import { Button, ConfirmButton, Field, Panel, Pill, inputClass } from './ui.jsx'
+import { Button, ConfirmButton, Field, ModelSelect, Panel, Pill, inputClass } from './ui.jsx'
 
 const MODE_NAME = { send: 'Send now', digest: 'In the digest', off: 'Off' }
 const MODE_TONE = { send: 'text-mint', digest: 'text-cyan', off: 'text-dim' }
@@ -136,6 +136,9 @@ export default function DiscordPanel({ state, fail, toast }) {
             </Field>
             <Field label="until">
               <input id="discord-quiet-until" className={inputClass} type="time" value={form.quiet.until} onChange={(e) => set('quiet', { ...form.quiet, until: e.target.value })} />
+            </Field>
+            <Field label="Model for look-into" hint="Sonnet answers most questions well within $1.">
+              <ModelSelect id="discord-look-model" value={form.lookModel} onChange={(v) => set('lookModel', v)} />
             </Field>
             <Field label="Cap per look-into ($)" hint="For each question you send it.">
               <input id="discord-look-cap" className={inputClass} type="number" min="0.1" max="20" step="0.1" value={form.lookCapUsd} onChange={(e) => set('lookCapUsd', e.target.value)} />
