@@ -64,14 +64,23 @@ const SCHEMA = {
   }
 }
 
-function prompt(look, question, repo) {
+/**
+ * The agent's instructions. The original request always leads: a reply such as
+ * "try again" after a try that never answered adds to it, it does not replace it.
+ */
+export function prompt(look, question, repo, dir = repoPaths(repo.name).dir) {
   const earlier = look.rounds.map((r) => `Q: ${r.q}\nA: ${r.a.title}. ${r.a.findings}`).join('\n\n')
-  const dir = repoPaths(repo.name).dir
-  return `The owner of ${repo.name} asked you, on their phone, to look into something. You can read the repository (the working folder), its git history (git log, git show, git diff) and the pipeline's run folders in ${dir}: runner.log, each story's run logs and check output. You change nothing.
+  let ask
+  if (earlier) ask = `Their first request was: ${look.question}\n\nEarlier in this conversation:\n\n${earlier}\n\nNow they say: ${question}`
+  else if (question.trim() !== look.question.trim()) ask = `They ask: ${look.question}\n\n(An earlier try did not answer. They added: ${question})`
+  else ask = `They ask: ${question}`
+  return `The owner of ${repo.name} asked you, on their phone, to look into something in it. You change nothing.
 
-${earlier ? `Earlier in this conversation:\n\n${earlier}\n\nNow they ask:` : 'They ask:'} ${question}
+${ask}
 
-Find the real cause or answer, with evidence a person can check. Read before you conclude. If you cannot be sure, say what you would check next and set sure to false. Then write the story that would fix or deliver it, with acceptance criteria that can be tested.`
+Most questions are about the app itself: how it behaves, why something fails for its users. For those, read the code in the working folder and its git history (git log, git show, git diff, git blame), and follow the flow end to end. The agent pipeline's own records (${dir}: runner.log, run folders, check output) matter only when the question is about the pipeline: stories, runs, checks, the runner.
+
+Find the real cause or answer, with evidence a person can check: file:line, commits. Read before you conclude. If you cannot be sure, say what you would check next and set sure to false. Then write the story that would fix or deliver it, with acceptance criteria that can be tested.`
 }
 
 let queue = Promise.resolve()

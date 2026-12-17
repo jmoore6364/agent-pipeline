@@ -152,3 +152,18 @@ test('long text is split for Discord, and a message carries its buttons', () => 
   assert.equal(m.embeds[0].footer.text, 'o/r')
   assert.deepEqual(m.allowed_mentions, { parse: [] })
 })
+
+test('a reply after a try that never answered adds to the first request', async () => {
+  const { prompt } = await import('../src/look.mjs')
+  const repo = { name: 'me/dojo' }
+  const look = { question: 'new signups are not reaching discord or email', rounds: [] }
+  const retry = prompt(look, 'try again', repo, 'runs')
+  assert.match(retry, /They ask: new signups are not reaching/)
+  assert.match(retry, /They added: try again/)
+  assert.match(prompt(look, look.question, repo, 'runs'), /They ask: new signups/)
+  const answered = { ...look, rounds: [{ q: look.question, a: { title: 'Webhook URL unset', findings: 'x' } }] }
+  const more = prompt(answered, 'and email?', repo, 'runs')
+  assert.match(more, /first request was: new signups/)
+  assert.match(more, /Webhook URL unset/)
+  assert.match(more, /Now they say: and email\?/)
+})
