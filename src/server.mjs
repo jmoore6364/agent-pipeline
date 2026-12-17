@@ -23,7 +23,7 @@ import { approvalsFor, evidenceState, noteEvidence } from './approvals.mjs'
 import { autoMergeTick, holdMerge, mergeSoon, plannedMerge, reasonText } from './automerge.mjs'
 import { clearStaleRun, closeNote, crewSummary, crewTick, decidePending, deleteAgent, eventsBetween, getAgent, listAgents, observe, onCrewEvent, postNote, runAgent, saveAgent, seedCrew } from './crew.mjs'
 import { discordStatus, forgetToken, openThread, refreshCommands, saveToken, say, sendTest, sendTo, startDiscord, startPairing, stopDiscord } from './discord.mjs'
-import { answerMessage, chatOpening, guessRepo, lookById, lookByThread, lookRunning, lookToProposal, lookToStory, newLook, runLook, setLook } from './look.mjs'
+import { answerMessage, chatOpening, costText, lookCap, guessRepo, lookById, lookByThread, lookRunning, lookToProposal, lookToStory, newLook, runLook, setLook } from './look.mjs'
 import { EVENT_KINDS, cleanDiscord, digestTick, discordSettings, notify, notifyState } from './notify.mjs'
 import { installTap, planUsage, removeTap, tapState } from './plan-usage.mjs'
 import { deleteMemory, memories, proposalBody, proposals, saveMemory, updateProposal } from './knowledge.mjs'
@@ -1091,8 +1091,8 @@ async function startLook({ text, repo, channelId, messageId }) {
 
 async function lookRound(id, question) {
   const look = lookById(id)
-  const cap = discordSettings().lookCapUsd
-  await say(look.threadId, `Looking into it in ${shortName(look.repo)} · cap ${Number(cap).toFixed(2)}${lookRunning() ? ' · after the one running now' : ''}`)
+  const cap = lookCap()
+  await say(look.threadId, `Looking into it in ${shortName(look.repo)} · ${cap.billed ? `cap $${cap.usd.toFixed(2)}` : 'on your plan'}${lookRunning() ? ' · after the one running now' : ''}`)
   try {
     const done = await runLook(id, question)
     // Always answered in its thread: you asked for it.
@@ -1123,7 +1123,7 @@ function chatInThread(look, text) {
       if (event.type === 'start' && !look.chat) setLook(look.id, { chat: event.session })
       if (event.type === 'delta') reply += event.text
       if (event.type === 'tool') tools += 1
-      if (event.type === 'done') say(look.threadId, `${reply.trim() || 'Done.'}${tools ? `\n\n_${tools} tool use${tools === 1 ? '' : 's'}${event.costUsd ? ` · ${Number(event.costUsd).toFixed(2)}` : ''}_` : ''}`).finally(resolve)
+      if (event.type === 'done') say(look.threadId, `${reply.trim() || 'Done.'}${tools ? `\n\n_${tools} tool use${tools === 1 ? '' : 's'}${event.costUsd ? ` · ${costText(Number(event.costUsd))}` : ''}_` : ''}`).finally(resolve)
       if (event.type === 'error') say(look.threadId, `The chat stopped: ${event.problem || 'error'}`).finally(resolve)
     }).catch((error) => say(look.threadId, `Could not start the chat: ${error.message}`).finally(resolve))
   })

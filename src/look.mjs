@@ -90,6 +90,19 @@ export function carryOn(reply, first) {
   return `You stopped at your budget before answering.${extra} Carry on from what you have already read: read only what you still need to be sure, then give your answer. If you still cannot be sure, answer with your best explanation and set sure to false.`
 }
 
+/**
+ * What limits a look. Billed to an API key, the dollars are real: the cap you set.
+ * On a subscription they are only API prices; plan usage is the real limit (looks
+ * stop past the crew's line), and a high guard only stops a runaway.
+ */
+export const RUNAWAY_USD = 10
+export function lookCap(s = settings()) {
+  return s.useApiKey ? { usd: Number(s.discord?.lookCapUsd) || 1, billed: true } : { usd: RUNAWAY_USD, billed: false }
+}
+
+/** A cost as the person should read it: dollars when billed, API prices otherwise. */
+export const costText = (usd, billed = lookCap().billed) => (billed ? `$${usd.toFixed(2)}` : `≈$${usd.toFixed(2)} at API prices`)
+
 let queue = Promise.resolve()
 let running = null
 export const lookRunning = () => running
@@ -108,7 +121,7 @@ async function round(id, question) {
   if (!repo) throw new Error(`${look.repo || 'No repo'} is not one the pipeline looks after.`)
   const stop = planStop(Date.now(), settings().crewPauseAt)
   if (stop) throw new Error(`Plan usage is past the crew's line (${stop.why}). It can look after ${new Date(stop.until).toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' })}.`)
-  const cap = Number(settings().discord?.lookCapUsd) || 1
+  const { usd: cap, billed } = lookCap()
   running = id
   update(id, { status: 'running' })
   let release = null
@@ -137,7 +150,8 @@ async function round(id, question) {
     if (out.is_error || !out.structured_output) {
       const budget = /budget/i.test(String(out.subtype))
       update(id, { status: 'failed', resume: budget && out.session_id ? out.session_id : null })
-      throw new Error(budget ? `It used its ${cap} cap before it finished. Reply here and it carries on from where it stopped, with what it has already read (up to ${cap} more).` : `It failed: ${String(out.result || out.subtype).slice(0, 200)}`)
+      const more = 'Reply here and it carries on from where it stopped, with what it has already read.'
+      throw new Error(budget ? (billed ? `It used its $${cap} cap before it finished. ${more}` : `It reached the $${cap} runaway guard (API prices; your plan is not charged by the dollar). ${more}`) : `It failed: ${String(out.result || out.subtype).slice(0, 200)}`)
     }
     const a = out.structured_output
     addEvidence(repo.name, 'discord', 'looked into', `${question.slice(0, 200)} → ${a.title}`, { costUsd: cost })
@@ -155,7 +169,7 @@ export function answerMessage(look) {
   return {
     kind: 'look',
     title: `${r.a.sure === false ? 'Not sure yet: ' : ''}${r.a.title}`,
-    text: `${r.a.findings}${r.a.evidence?.length ? `\n\n${r.a.evidence.map((e) => `\`${e}\``).join(' · ')}` : ''}\n\n$${r.costUsd.toFixed(2)}${look.rounds.length > 1 ? ` ($${total.toFixed(2)} in all)` : ''} · reply here to dig further`,
+    text: `${r.a.findings}${r.a.evidence?.length ? `\n\n${r.a.evidence.map((e) => `\`${e}\``).join(' · ')}` : ''}\n\n${costText(r.costUsd)}${look.rounds.length > 1 ? ` (${costText(total)} in all)` : ''} · reply here to dig further`,
     repo: look.repo,
     buttons: look.chat
       ? []

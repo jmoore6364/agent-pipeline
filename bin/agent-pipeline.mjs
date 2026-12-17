@@ -101,7 +101,7 @@ try {
       const last = await crew.runAgent(id, { dryRun: flag('--dry-run'), reason: flag('--dry-run') ? 'a dry run from the command line' : 'run from the command line' })
       console.log(`${last.summary}\n`)
       for (const r of last.results) console.log(`  ${r.outcome}: ${r.text}`)
-      console.log(`\n${last.costUsd.toFixed(2)} of usage`)
+      console.log(`\n$${last.costUsd.toFixed(2)} at API prices`)
     } else if (sub === 'board') {
       for (const n of crew.board().filter((x) => x.status === 'open')) console.log(`${n.at.slice(0, 16)} ${n.from} -> ${n.to} [${n.kind}] ${n.repo} ${n.says}`)
     } else {
