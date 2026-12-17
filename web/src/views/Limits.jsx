@@ -1,6 +1,7 @@
 import { useState } from 'react'
 import { post } from '../api.js'
 import { modelName } from '../lib.js'
+import PlanGauge from '../PlanGauge.jsx'
 import { Button, Field, ModelSelect, Panel, inputClass } from '../ui.jsx'
 
 const NUMBERS = [
@@ -61,6 +62,18 @@ export default function Limits({ state, fail, toast }) {
               />
             </Field>
           ))}
+        </div>
+      </Panel>
+
+      <Panel title="Plan usage" aside="Pro and Max: the 5-hour window and the week">
+        <PlanGauge state={state} fail={fail} toast={toast} />
+        <div className="grid grid-cols-[repeat(auto-fit,minmax(240px,1fr))] gap-4 border-t border-line pt-4">
+          <Field label="Pause new batches at (%)" hint="Stories already running finish. 0: never pause.">
+            <input className={inputClass} type="number" min="0" max="100" value={form.planPauseAt} onChange={(e) => set('planPauseAt', e.target.value)} />
+          </Field>
+          <Field label="Crew stops waking at (%)" hint="Keeps the rest for story work. 0: never.">
+            <input className={inputClass} type="number" min="0" max="100" value={form.crewPauseAt} onChange={(e) => set('crewPauseAt', e.target.value)} />
+          </Field>
         </div>
       </Panel>
 

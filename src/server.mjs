@@ -19,6 +19,9 @@ import {
 import { cancelJob, jobLog, logTail, promote, reconcileJobs, releaseOverview, releaseSettings, releaseState, startJob } from './release.mjs'
 import { closePull, dependabotOverview, storyFor } from './dependabot.mjs'
 import { deleteSession, getSession, listMessages, listSessions } from './db.mjs'
+import { approvalsFor, evidenceState, noteEvidence } from './approvals.mjs'
+import { clearStaleRun, closeNote, crewSummary, crewTick, decidePending, deleteAgent, getAgent, postNote, runAgent, saveAgent, seedCrew } from './crew.mjs'
+import { installTap, planUsage, removeTap, tapState } from './plan-usage.mjs'
 import { deleteMemory, memories, proposalBody, proposals, saveMemory, updateProposal } from './knowledge.mjs'
 import {
   ADD_ON_STAGES, DEFAULT_SKILL_SETTINGS, EVENTS, LABEL_PREFIX, NAME, OUTPUTS, appliesTo, clearPending, cleanSettings, deleteDraft,
@@ -26,7 +29,7 @@ import {
   runDirFor, saveSharedSkill, saveSkillSettings, skillSpentToday, spawnDraft, spawnSkill, updateDraft, writeDraftSkill
 } from './skills.mjs'
 import {
-  CONFIG_NAME, HOME, LABEL, PIPELINE_BRANCH, addRepo, storyCriteria, ensureLabels, ensureLabelsAsync, ghAsync, isWindows, killTree, runAsync,
+  CONFIG_NAME, HELD_LABEL, HOME, LABEL, PIPELINE_BRANCH, addRepo, storyCriteria, ensureLabels, ensureLabelsAsync, ghAsync, isWindows, killTree, runAsync,
   loadRepoConfig, mergePr, pidAlive, readJson, removeRepo, repoPaths, repos, run, runnerPid, saveSettings, setLabel, settings, spentToday, subIssueCounts,
   spawnUnlinked, starterConfig, subIssueCountsArgs, swapLabel, tail, taskListRefs, writeJson
 } from './core.mjs'
@@ -68,7 +71,7 @@ let me
 
 function issuesFor(repo) {
   let entry = issueCache.get(repo.name)
-  if (!entry) issueCache.set(repo.name, (entry = { at: 0, issues: [], prs: [], error: '', loading: false, edits: 0 }))
+  if (!entry) issueCache.set(repo.name, (entry = { at: 0, issues: [], prs: [], cfg: {}, error: '', loading: false, edits: 0 }))
   if (!entry.loading && Date.now() - entry.at > 20_000) {
     entry.loading = true
     loadIssues(repo, entry)
@@ -87,8 +90,10 @@ async function loadIssues(repo, entry) {
       ghAsync(repo.path, ['issue', 'list', '--state', 'open', '--limit', '200', '--json', 'number,title,labels,author,body,url']),
       // Sub-issue links are extra: without them a feature can still list its sub-stories as a task list.
       ghAsync(repo.path, subIssueCountsArgs(repo.name)).then(subIssueCounts, () => new Map()),
-      ghAsync(repo.path, ['pr', 'list', '--state', 'open', '--limit', '100', '--json', 'number,title,url,headRefName,baseRefName,isDraft,isCrossRepository,author'])
+      ghAsync(repo.path, ['pr', 'list', '--state', 'open', '--limit', '100', '--json', 'number,title,url,headRefName,headRefOid,baseRefName,isDraft,isCrossRepository,author,labels,body'])
     ])
+    // The repo's risk policy, for sorting pull requests the runner did not sort itself.
+    entry.cfg = await loadRepoConfig(repo.path).catch(() => entry.cfg)
     // Every open pull request that is ready, the pipeline's own first. Only the
     // pipeline's hold the queue; one from a fork never gets a preview, since that
     // would run someone else's code on this machine.
@@ -102,7 +107,10 @@ async function loadIssues(repo, entry) {
         into: pr.baseRefName,
         pipeline: PIPELINE_BRANCH.test(pr.headRefName),
         fork: Boolean(pr.isCrossRepository),
-        author: pr.author?.login || ''
+        author: pr.author?.login || '',
+        head: pr.headRefOid,
+        held: (pr.labels || []).some((l) => l.name === HELD_LABEL),
+        closes: [...new Set([...String(pr.body || '').matchAll(/\bcloses #(\d+)/gi)].map((m) => Number(m[1])))]
       }))
       .sort((a, b) => b.pipeline - a.pipeline || a.number - b.number)
     issues = JSON.parse(list)
@@ -152,6 +160,79 @@ function runsFor(repo) {
     }
   }
   return runs.sort((a, b) => b.stamp.localeCompare(a.stamp)).slice(0, 50)
+}
+
+// ---------------------------------------------------------------- replays
+
+/** Stories that reached a pull request, with what their run cost: what a replay can choose from. */
+function replayable(repo) {
+  const { dir } = repoPaths(repo.name)
+  const out = []
+  if (!existsSync(dir)) return out
+  for (const issue of readdirSync(dir)) {
+    if (!/^\d+$/.test(issue) || issue === '0') continue
+    let best = null
+    for (const stamp of readdirSync(path.join(dir, issue))) {
+      const s = readJson(path.join(dir, issue, stamp, 'summary.json'), null)
+      if (s?.outcome === 'review' && (!best || stamp > best.stamp)) best = { number: Number(issue), title: s.title, costUsd: s.costUsd, fixRounds: s.fixRounds, minutes: s.minutes, stamp }
+    }
+    if (best) out.push(best)
+  }
+  return out.sort((a, b) => b.number - a.number)
+}
+
+function replays(repo) {
+  const dir = path.join(repoPaths(repo.name).dir, 'evals')
+  if (!existsSync(dir)) return []
+  return readdirSync(dir)
+    .filter((f) => f.endsWith('.json'))
+    .map((f) => readJson(path.join(dir, f), null))
+    .filter(Boolean)
+    .map((r) => (r.status === 'running' && !pidAlive(Number(r.pid)) ? { ...r, status: 'stopped' } : r))
+    .sort((a, b) => String(b.at).localeCompare(String(a.at)))
+    .slice(0, 20)
+}
+
+async function replayAction(repo, body) {
+  const dir = path.join(repoPaths(repo.name).dir, 'evals')
+  if (body.action === 'start') {
+    const issues = [...new Set((body.issues || []).map(Number).filter((n) => n > 0))].slice(0, 50)
+    if (!issues.length) throw new Error('Pick at least one past story.')
+    const model = String(body.model || '').trim()
+    const instructions = String(body.instructions || '').trim().slice(0, 5000)
+    if (!model && !instructions) throw new Error('Choose a model or write instructions to try: otherwise it is the same as now.')
+    if (model && !/^[\w.[\]:-]{1,100}$/.test(model)) throw new Error('That is not a model id.')
+    if (replays(repo).some((r) => r.status === 'running')) throw new Error('A replay is already running for this repo.')
+    const id = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19)
+    mkdirSync(dir, { recursive: true })
+    const file = path.join(dir, `${id}.json`)
+    writeJson(file, { id, at: new Date().toISOString(), model, instructions, issues, status: 'starting', stories: [] })
+    const pid = await spawnUnlinked(process.execPath, [BIN, 'replay', '--repo', repo.path, '--id', id, '--issues', issues.join(',')], { cwd: repo.path, errFile: path.join(dir, `${id}.err`) })
+    writeJson(file, { ...readJson(file, {}), pid })
+    return { id }
+  }
+  const id = String(body.id || '')
+  if (!/^[\w-]{1,80}$/.test(id)) throw new Error('Unknown replay.')
+  const file = path.join(dir, `${id}.json`)
+  const record = readJson(file, null)
+  if (!record) throw new Error('That replay is gone.')
+  if (body.action === 'stop') {
+    if (pidAlive(Number(record.pid))) killTree(Number(record.pid))
+    return {}
+  }
+  if (body.action === 'adopt') {
+    if (!record.model) throw new Error('This replay tried instructions, not a model: add them to rules in the repo config to keep them.')
+    saveSettings({ model: record.model })
+    return { model: record.model }
+  }
+  if (body.action === 'delete') {
+    if (pidAlive(Number(record.pid))) throw new Error('Stop it first.')
+    rmSync(file, { force: true })
+    rmSync(path.join(dir, id), { recursive: true, force: true })
+    for (const ext of ['log', 'err']) rmSync(path.join(dir, `${id}.${ext}`), { force: true })
+    return {}
+  }
+  throw new Error('Unknown action.')
 }
 
 function runDir(repo, issue, stamp) {
@@ -385,6 +466,42 @@ function searchRuns(repo, query) {
   return hits
 }
 
+/**
+ * Approvals: approve (merge it, for a held one with your yes on record) or send it back:
+ * the note goes on each of its stories, which are queued again, and the pull request is closed.
+ */
+async function decide(repo, number, action, note = '') {
+  const entry = issueCache.get(repo.name)
+  const pr = entry?.prs.find((p) => p.number === number)
+  if (!pr?.pipeline) throw new Error('That is not an open pull request from the pipeline.')
+  if (action === 'approve') {
+    noteEvidence(repo.name, `pr ${number}`, 'approved', `Approved by you${pr.held ? ', over the hold' : ''}${note ? `: ${note}` : ''}`)
+    if (pr.held) await ghAsync(repo.path, ['pr', 'edit', String(number), '--remove-label', HELD_LABEL]).catch(() => {})
+    return mergePull(repo, number)
+  }
+  if (action !== 'send-back') throw new Error('Unknown action.')
+  const why = String(note || '').trim().slice(0, 5000)
+  if (!why) throw new Error('Say what to change: the agents get your note.')
+  const stories = pr.closes.length ? pr.closes : []
+  if (!stories.length) throw new Error(`#${number} does not say which stories it closes, so there is nothing to send them back to. Close it on GitHub instead.`)
+  for (const story of stories) {
+    await ghAsync(repo.path, ['issue', 'comment', String(story), '--body-file', '-'], { input: `Sent back from pull request #${number}:\n\n${why}` })
+  }
+  await ghAsync(repo.path, ['pr', 'close', String(number), '--delete-branch', '--comment', `Sent back by the owner; the stories are queued again with this note:\n\n${why}`])
+  if (!labelsReady.has(repo.name)) {
+    await ensureLabelsAsync(repo.path)
+    labelsReady.add(repo.name)
+  }
+  for (const story of stories) setLabel(repo.path, story, LABEL.ready)
+  noteEvidence(repo.name, `pr ${number}`, 'sent-back', `Sent back by you: ${why}`, { stories })
+  for (const story of stories) noteEvidence(repo.name, `#${story}`, 'sent-back', `Sent back from #${number}: ${firstLineOf(why)}`)
+  entry.prs = entry.prs.filter((p) => p.number !== number)
+  forget(repo)
+  return { stories }
+}
+
+const firstLineOf = (text) => String(text).trim().split('\n')[0].slice(0, 200)
+
 /** The Merge button: merges one of the repo's open pull requests with the repo's merge method. */
 async function mergePull(repo, number) {
   const entry = issueCache.get(repo.name)
@@ -397,6 +514,7 @@ async function mergePull(repo, number) {
   }
   const cfg = await loadRepoConfig(repo.path)
   const how = await mergePr(repo.path, number, cfg.mergeMethod || 'squash')
+  noteEvidence(repo.name, `pr ${number}`, how === 'merged' ? 'merged' : 'merging', how === 'merged' ? 'Merged by you' : 'You asked GitHub to merge it once its requirements are met')
   if (how === 'merged') {
     entry.prs = entry.prs.filter((pr) => pr.number !== number)
     fireEvent(repo, 'pr-merged', { pr: number })
@@ -765,6 +883,8 @@ function state() {
     settings: settings(),
     today: spentToday(),
     ledger: readJson(path.join(HOME, 'ledger.json'), {}),
+    plan: { ...planUsage(), tap: tapState() },
+    crew: crewSummary(),
     modes: MODES,
     repos: repos().map((repo) => {
       const paths = repoPaths(repo.name)
@@ -781,6 +901,7 @@ function state() {
         log: existsSync(paths.log) ? tail(readFileSync(paths.log, 'utf8').slice(-40_000), 60) : '',
         issues,
         prs,
+        approvals: approvalsFor(repo, prs, issuesFor(repo).cfg, issues),
         issuesLoaded: at > 0,
         error,
         runs: runsFor(repo),
@@ -800,6 +921,41 @@ function state() {
         })()
       }
     })
+  }
+}
+
+// ---------------------------------------------------------------- crew
+
+// What crew agents may ask the server to do for them, once their permissions allow it.
+const crewHooks = {
+  startRunner: (name) => startRunner(findRepo(name)),
+  stopRunner: (name) => stopRunner(findRepo(name))
+}
+
+async function crewAction(body) {
+  switch (body.action) {
+    case 'save':
+      return saveAgent(body.agent || {}, { isNew: Boolean(body.isNew) })
+    case 'delete':
+      if (!getAgent(body.id)) throw new Error('No such agent.')
+      deleteAgent(body.id)
+      return { ok: true }
+    case 'run':
+      // Answers at once; the run shows up in the state when it is done.
+      runAgent(body.id, { dryRun: Boolean(body.dryRun), reason: body.dryRun ? 'a dry run you started' : 'you asked it to run', hooks: crewHooks }).catch((error) =>
+        console.error(`Crew ${body.id}: ${error.message}`)
+      )
+      return { started: true }
+    case 'switch':
+      return saveSettings({ crewEnabled: Boolean(body.on) })
+    case 'note':
+      return postNote({ from: 'you', to: body.to || 'crew-lead', kind: body.re ? 'answer' : 'question', says: body.says, re: body.re || null })
+    case 'close':
+      return closeNote(body.id)
+    case 'decide':
+      return decidePending(body.id, Boolean(body.approve), crewHooks)
+    default:
+      throw new Error('Unknown action.')
   }
 }
 
@@ -1062,6 +1218,16 @@ async function api(req, url) {
     case 'POST /api/queue':
       await queueIssue(findRepo(body.repo), Number(body.issue), Boolean(body.queued))
       return {}
+    case 'GET /api/replays': {
+      const repo = findRepo(url.searchParams.get('repo'))
+      return { candidates: replayable(repo), replays: replays(repo) }
+    }
+    case 'POST /api/replays':
+      return replayAction(findRepo(body.repo), body)
+    case 'POST /api/approvals':
+      return decide(findRepo(body.repo), Number(body.number), String(body.action || ''), body.note)
+    case 'GET /api/evidence':
+      return evidenceState(findRepo(url.searchParams.get('repo')).name)
     case 'POST /api/merge':
       return mergePull(findRepo(body.repo), Number(body.number))
     case 'POST /api/previews':
@@ -1083,6 +1249,13 @@ async function api(req, url) {
     }
     case 'POST /api/settings':
       return saveSettings(body)
+    case 'POST /api/plan':
+      // Points Claude Code's status line at the tap that saves plan usage, or takes it away.
+      if (body.action === 'connect') return { tap: installTap({ replace: Boolean(body.replace) }) }
+      if (body.action === 'disconnect') return { tap: removeTap() }
+      throw new Error('Unknown action.')
+    case 'POST /api/crew':
+      return crewAction(body)
     case 'GET /api/chat/sessions':
       return (await listSessions()).map((session) => ({ ...session, running: isRunning(session.id), terminal: inTerminal(session.id) }))
     case 'GET /api/chat/messages': {
@@ -1206,6 +1379,10 @@ export function startServer({ port = 4317, open = true } = {}) {
   }
   setInterval(releases, 30_000).unref()
   setTimeout(releases, 3_000).unref()
+  // The crew: one look a minute; it wakes at most one agent, and only when switched on.
+  clearStaleRun(pidAlive)
+  seedCrew()
+  setInterval(() => crewTick(crewHooks).catch((error) => console.error(`Crew: ${error.message}`)), 60_000).unref()
   setTimeout(sweep, 20_000).unref()
   // A comment line now and then keeps an idle stream from being dropped.
   setInterval(() => streams.forEach((res) => res.write(': ping\n\n')), 25_000).unref()

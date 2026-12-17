@@ -150,6 +150,17 @@ export function attention(repo) {
     }
   }
 
+  for (const change of (repo.approvals || []).filter((c) => c.level === 'held')) {
+    alerts.push({
+      key: `${repo.name} held #${change.number}`,
+      tone: 'amber',
+      title: `Pull request #${change.number} is held for your approval`,
+      text: `${change.reasons.slice(0, 3).map((r) => `${r.file}: ${r.why.toLowerCase()}`).join('; ')}${change.reasons.length > 3 ? '…' : ''}. Approve it or send it back on the Approvals screen.`,
+      action: 'approvals',
+      pr: change
+    })
+  }
+
   const queued = repo.issues.filter((i) => i.state === 'ready')
   // Only the pipeline's own pull requests hold the queue.
   const holding = repo.prs.filter((p) => p.pipeline)

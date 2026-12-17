@@ -2,7 +2,7 @@
 // repos, and helpers for running commands and talking to GitHub.
 
 import { spawn, spawnSync } from 'node:child_process'
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { appendFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { pathToFileURL } from 'node:url'
@@ -164,7 +164,10 @@ export const DEFAULT_SETTINGS = {
   model: '', // empty: the CLI's default
   planModel: '', // for the planning stages; empty: same as `model`
   reviewModel: '', // for the review stage; empty: same as `model`
-  useApiKey: false // false: agents run on the Claude subscription login
+  useApiKey: false, // false: agents run on the Claude subscription login
+  planPauseAt: 85, // on a subscription: no new batch starts once either plan window is estimated this full; 0: off
+  crewPauseAt: 70, // crew agents stop waking at this much, so story work gets what is left
+  crewEnabled: false // the crew wakes by itself only when this is on; Run now works either way
 }
 
 const SETTINGS_FILE = path.join(HOME, 'settings.json')
@@ -176,10 +179,11 @@ export function settings() {
 
 export function saveSettings(patch) {
   const next = settings()
-  for (const key of ['stageBudgetUsd', 'storyBudgetUsd', 'dailyBudgetUsd', 'maxStoriesPerDay', 'pollSeconds', 'scoutEveryHours', 'scoutBudgetUsd', 'skillDailyUsd']) {
+  for (const key of ['stageBudgetUsd', 'storyBudgetUsd', 'dailyBudgetUsd', 'maxStoriesPerDay', 'pollSeconds', 'scoutEveryHours', 'scoutBudgetUsd', 'skillDailyUsd', 'planPauseAt', 'crewPauseAt']) {
     if (patch[key] === undefined) continue
     const value = Number(patch[key])
     if (!Number.isFinite(value) || value < 0) throw new Error(`${key} must be a number, 0 or more.`)
+    if (/PauseAt$/.test(key) && value > 100) throw new Error(`${key} is a percentage: 0 to 100.`)
     next[key] = value
   }
   if (patch.maxAgents !== undefined) {
@@ -191,6 +195,7 @@ export function saveSettings(patch) {
     if (patch[key] !== undefined) next[key] = String(patch[key]).trim()
   }
   if (patch.useApiKey !== undefined) next.useApiKey = Boolean(patch.useApiKey)
+  if (patch.crewEnabled !== undefined) next.crewEnabled = Boolean(patch.crewEnabled)
   writeJson(SETTINGS_FILE, next)
   return next
 }
@@ -223,6 +228,14 @@ export function record(costUsd, stories = 0) {
   const day = all[today()] || { costUsd: 0, stories: 0 }
   all[today()] = { costUsd: Number((day.costUsd + costUsd).toFixed(4)), stories: day.stories + stories }
   writeJson(LEDGER_FILE, all)
+  // With the time, for the plan-usage estimate (plan-usage.mjs).
+  if (costUsd > 0) {
+    try {
+      appendFileSync(path.join(HOME, 'spend.jsonl'), JSON.stringify({ at: Date.now(), usd: Number(costUsd.toFixed(4)) }) + '\n')
+    } catch {
+      // never stops the work it measures
+    }
+  }
 }
 
 /**
@@ -432,6 +445,26 @@ export default {
   // Shell commands the implementing agent may run. Everything else is denied.
   agentCommands: ${list(s.agentCommands)},
 
+  // Run setup, checks and the agents' commands in a Docker container instead of
+  // on this machine, with no network except package registries during setup. Try
+  // it first: agent-pipeline box-try --image <image>
+  //   image           what the commands need: 'node:22-bookworm', 'golang:1.24-bookworm'
+  //   memoryGb, cpus  the most one command may use (2 and 2)
+  //   busy            boxes that may work at the same time (2)
+  //   env             values the commands need, an object or a function like a
+  //                   check's env. The env file does not go in: give test values
+  //   registries      more hosts setup may download from
+  //   installScripts  true: let npm packages run their install scripts
+  //   packages        'rules' (default): agents may run "box add npm:<name>" for a package that exists,
+  //                   is a week old and has no known vulnerabilities; 'report': they only say what they need
+  //   packageAgeDays  how old a version must be (7)
+  //
+  // Apps that call a local model: list the models, and every box gets OLLAMA_HOST, a gate
+  // to the Ollama on this computer that lets through chat, generate and embed for these
+  // models only. Downloads, deletes and other models are refused. Requests go one at a time.
+  // ollama: { models: ['llama3.2:3b'] },
+  // box: { image: 'node:22-bookworm' },
+
   // House rules added to every agent's instructions.
   rules: ${list(s.rules)},
 
@@ -439,10 +472,19 @@ export default {
   // 'squash' (default), 'merge' or 'rebase'.
   // mergeMethod: 'squash',
 
-  // true: when every story of a batch passes, the pipeline waits for GitHub's
-  // checks and merges the pull request itself, then carries on with the queue.
-  // Nothing but the checks above and the review agent then stands between an
-  // agent and your base branch. Leave it off to merge every pull request yourself.
+  // Every pull request is sorted by risk from its diff: low (only docs, comments
+  // or new tests), normal (ordinary code), or held (it removes or switches off a
+  // test, changes build files, CI, dependencies or lockfiles, the pipeline's own
+  // settings, or a protected path: logins, sessions, payments, migrations,
+  // secrets). Held ones wait for your yes on the Approvals screen.
+  //   protect    more paths to hold, as globs: ['game/economy.go', 'src/billing/**']
+  //   defaults   false: only your own protect list, not the built-in paths
+  // risk: { protect: [] },
+
+  // false: you merge every pull request yourself.
+  // 'low': low-risk ones merge by themselves once GitHub's checks pass.
+  // true: low and normal ones do. Held ones never merge without you, and a batch
+  // with a story left out never merges by itself.
   autoMerge: false,
 
   // The repo's apps, for the UI's previews: "Try it" on a pull request runs them
@@ -547,7 +589,10 @@ export const LABEL = {
   blocked: 'agent:blocked',
   done: 'agent:done'
 }
+/** On a pipeline pull request the risk policy held: it needs the owner's yes in Approvals. */
+export const HELD_LABEL = 'agent:held'
 const LABEL_INFO = {
+  [HELD_LABEL]: ['D93F0B', 'Held by the risk policy: it needs your approval'],
   [LABEL.done]: ['5319E7', 'The agent found this story already done; close it or queue it again'],
   [LABEL.ready]: ['0E8A16', 'Queue this story for the agent pipeline'],
   [LABEL.running]: ['FBCA04', 'The agent pipeline is working on this story'],

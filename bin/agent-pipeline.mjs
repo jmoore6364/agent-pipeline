@@ -17,6 +17,12 @@ const HELP = `agent-pipeline: label a GitHub story and agents take it from issue
         --issue <n>                             run one story, labelled or not
         --dry-run                               show what would be picked up
   agent-pipeline scout [--repo <dir>]           look over the repo for proposals now
+  agent-pipeline replay --issues 12,14 [--model <id>] [--instructions <text>] [--repo <dir>]
+                                                build past stories again with another model or instructions, and score them
+  agent-pipeline crew [list | run <agent> [--dry-run] | board]
+                                                the crew agents that look after the repos
+  agent-pipeline plan [connect [--replace] | disconnect]
+                                                plan usage: the gauge, and Claude Code's status line that feeds it
   agent-pipeline skill --id <skill> [--repo <dir>] [--input <text>]
                                                 run a skill now (ids: shared:<name> or owner/repo:<name>)
   agent-pipeline preview [--repo <dir>] [--pr <n> | --chat <n>]
@@ -29,6 +35,9 @@ const HELP = `agent-pipeline: label a GitHub story and agents take it from issue
                                                 run a command that keeps running (an OS in QEMU, a
                                                 server) and pass once its output shows the line,
                                                 then stop it; for checks
+  agent-pipeline box-try [--repo <dir>] [--image <image>]
+                                                run the repo's setup and checks on this computer and
+                                                in a box, and compare time, memory and results
   agent-pipeline status                         repos, runners and today's usage
 
 --repo defaults to the current directory. State lives in ${HOME}.`
@@ -74,6 +83,46 @@ try {
   } else if (command === 'run') {
     const { runRepo } = await import('../src/pipeline.mjs')
     await runRepo(repoDir, { once: flag('--once'), issue: option('--issue'), dryRun: flag('--dry-run') })
+    process.exit(0)
+  } else if (command === 'replay') {
+    const { replayRepo } = await import('../src/pipeline.mjs')
+    const issues = String(option('--issues') || '').split(',').map(Number).filter((n) => n > 0)
+    if (!issues.length) throw new Error('Name the stories to replay: --issues 12,14')
+    await replayRepo(repoDir, { id: option('--id') || new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19), issues, model: option('--model') || '', instructions: option('--instructions') || '' })
+    process.exit(0)
+  } else if (command === 'crew') {
+    const crew = await import('../src/crew.mjs')
+    crew.seedCrew()
+    const sub = process.argv[3] || 'list'
+    if (sub === 'run') {
+      const id = process.argv[4]
+      if (!id) throw new Error('Name the agent: agent-pipeline crew run steward')
+      const last = await crew.runAgent(id, { dryRun: flag('--dry-run'), reason: flag('--dry-run') ? 'a dry run from the command line' : 'run from the command line' })
+      console.log(`${last.summary}\n`)
+      for (const r of last.results) console.log(`  ${r.outcome}: ${r.text}`)
+      console.log(`\n${last.costUsd.toFixed(2)} of usage`)
+    } else if (sub === 'board') {
+      for (const n of crew.board().filter((x) => x.status === 'open')) console.log(`${n.at.slice(0, 16)} ${n.from} -> ${n.to} [${n.kind}] ${n.repo} ${n.says}`)
+    } else {
+      const s = crew.crewSummary()
+      console.log(`The crew wakes by itself: ${s.enabled ? 'on' : 'off'}`)
+      for (const a of s.agents) console.log(`  ${a.id.padEnd(14)} ${a.broken ? `broken: ${a.broken}` : `${a.enabled ? 'on ' : 'off'} ${a.trust.padEnd(8)} ${a.model}  wakes on ${a.wakesOn.join(', ')}`}`)
+    }
+    process.exit(0)
+  } else if (command === 'plan') {
+    const plan = await import('../src/plan-usage.mjs')
+    const sub = process.argv[3]
+    if (sub === 'connect') console.log(`Claude Code's status line now saves plan usage (${plan.installTap({ replace: flag('--replace') })}). It is read whenever you use Claude Code yourself.`)
+    else if (sub === 'disconnect') console.log(`Status line: ${plan.removeTap()}`)
+    else {
+      const u = plan.planUsage()
+      console.log(`Status line tap: ${plan.tapState()}`)
+      if (!u.measuredAt) console.log('No reading yet. Use Claude Code once after connecting.')
+      for (const [w, name] of [['five', '5-hour window'], ['week', 'week']]) {
+        const x = u[w]
+        if (x) console.log(`${name}: ${x.measured ?? '-'}% measured, about ${x.estimate}% now${x.resetsAt ? `, resets ${new Date(x.resetsAt).toLocaleString()}` : ''}${x.pauseBy ? `, reaches ${u.pauseAt}% around ${new Date(x.pauseBy).toLocaleTimeString()}` : ''}`)
+      }
+    }
     process.exit(0)
   } else if (command === 'scout') {
     const { scoutRepo } = await import('../src/pipeline.mjs')
@@ -128,6 +177,15 @@ try {
     const { expectLine } = await import('../src/expect.mjs')
     const ok = await expectLine(args.slice(at + 1).join(' '), new RegExp(line), Number(option('--timeout')) || 120)
     process.exit(ok ? 0 : 1)
+  } else if (command === 'box') {
+    // What bin/box/box runs, for a boxed repo's agents. Not for typing by hand.
+    const at = args.indexOf('--')
+    if (at < 0 || at === args.length - 1) throw new Error('Usage: box <command>')
+    const { boxCommand } = await import('../src/box.mjs')
+    process.exit(await boxCommand(args.slice(at + 1)))
+  } else if (command === 'box-try') {
+    const { tryBox } = await import('../src/box-try.mjs')
+    process.exit((await tryBox(repoDir, { image: option('--image') })) ? 0 : 1)
   } else if (command === 'chat-run') {
     // Started by the UI: answers a chat's latest message in a process of its own.
     const { runChat } = await import('../src/chat.mjs')

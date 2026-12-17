@@ -26,10 +26,27 @@ While a pull request from the pipeline is open, queued stories wait until you me
 ### Merging
 
 - **Merge button:** the UI lists the pipeline's open pull requests with a Merge button. It merges with the repo's `mergeMethod` (squash by default) and deletes the branch.
-- **Automatic:** set `autoMerge: true` in a repo's config and the pipeline merges a pull request itself when every story of its batch passed. It first waits for GitHub's own checks on the pull request, if there are any, and leaves the pull request to you if they fail. A batch that left a blocked story out is never merged automatically.
+- **Approvals:** the Approvals screen lists the pipeline's open pull requests, held ones first with the reason, each with its evidence. **Approve** merges it; **Send back** puts your note on each of its stories as a comment the agents read, queues them again and closes the pull request.
+- **Automatic:** set `autoMerge: 'low'` in a repo's config to merge only low-risk pull requests by themselves, or `autoMerge: true` for low and normal ones. The pipeline merges one itself when every story of its batch passed and the risk policy allows it. It first waits for GitHub's own checks on the pull request, if there are any, and leaves the pull request to you if they fail. A batch that left a blocked story out is never merged automatically.
 - **Required checks or reviews on the base branch:** if GitHub refuses the merge until they are met, the pull request is set to merge by itself when they are (this needs "Allow auto-merge" in the repo's settings).
 
-With `autoMerge` on, nothing but your checks and the review agent stands between an agent and your base branch.
+With `autoMerge` on, nothing but your checks, the review agent and the risk policy stands between an agent and your base branch.
+
+### Risk
+
+Every pull request is sorted from its diff when it is opened:
+
+| Level | When | What happens |
+|---|---|---|
+| Low | Only docs, comments, or tests added | Merges by itself with `autoMerge: 'low'` or `true` |
+| Normal | An ordinary code change | Waits for you; merges by itself only with `autoMerge: true` |
+| Held | A test removed or switched off; build files, CI, dependencies or a lockfile; the pipeline's or agents' own settings; a protected path (logins, sessions, payments, migrations, secrets, and your `risk.protect` globs) | Labelled `agent:held`, never merges by itself, and the reason is on the Approvals screen and in the pull request |
+
+The rules read only paths and changed lines. They pick out what deserves a closer look; they do not judge the code.
+
+### Evidence
+
+Each repo keeps an evidence log, `runs/<repo>/evidence.jsonl`: when a story's worktree was made and from which commit, each round of checks, each review and how many criteria it met, packages it asked for, hosts the package gate refused, the risk policy's decision, and what you approved, sent back or merged. Each line carries the hash of the one before, so a line changed or removed later shows on the Evidence log tab. Anyone who can write the file could still rewrite the whole chain; it records, it does not lock.
 
 ### Features
 
@@ -177,11 +194,13 @@ release: {
 | `checks[].env` | Extra environment for the check |
 | `envFile`, `worktreeEnv` | An untracked env file to copy into the worktree, and values to change in the copy (a scratch database, say) |
 | `agentCommands` | Shell commands the implementing agent may run. Everything else is denied |
+| `box` | Run setup, checks and agent commands in a Docker container. See [Boxes](#boxes-run-the-code-in-a-container) |
 | `rules` | House rules added to every agent's instructions |
 | `worktreeRoot`, `baseBranch`, `model` | Overrides for where worktrees go, the branch to build from, and the model |
 | `models` | `{ plan, implement, review }`: a model for each kind of stage, in place of `model` |
 | `mergeMethod` | `squash` (default), `merge` or `rebase`, for the Merge button and for `autoMerge` |
-| `autoMerge` | `true`: the pipeline merges a pull request itself when every story of its batch passed. Off by default |
+| `autoMerge` | `'low'`: low-risk pull requests merge by themselves; `true`: low and normal ones. Held ones never do. Off by default |
+| `risk` | `{ protect: [globs] }` holds changes to more paths; `defaults: false` drops the built-in ones |
 
 A runner refuses to start on a repo with no checks.
 
@@ -191,6 +210,34 @@ A runner refuses to start on a repo with no checks.
 - **One at a time.** However many agents are working, only one story's checks run at once, so checks can share a port or a test database.
 - **Something that keeps running.** `agent-pipeline expect --line <regex> [--timeout 120] -- <command>` runs the command, passes once its output shows the line, and stops it; it fails if the command ends first or the time runs out. For booting an operating system in QEMU without a window, say: `agent-pipeline expect --line "Kernel initialized" --timeout 90 -- qemu-system-x86_64 -drive format=raw,file=boot.bin,snapshot=on -serial stdio -display none`.
 - **Again, if you say so.** A check with `retries` is rerun when it fails. Only a failure that repeats goes to an agent.
+
+### Boxes: run the code in a container
+
+This is a trial, off unless a repo's config has `box`. Without it, setup, checks and agent commands run on your machine as you, and so does any code an agent writes into a test.
+
+```js
+box: { image: 'node:22-bookworm' }
+```
+
+With it, those commands run in a Docker container. Claude itself stays outside, signed in as usual; its commands go through a small `box` program, so `npm test*` becomes `box npm test*`.
+
+- **Nothing is shared.** No folder of your machine is mounted. The worktree's files are copied in before each command, without `.git`, ignored files or the env file. Give the commands test values in `box.env`.
+- **No network**, except while `setup` runs, and then only to package registries (npm, Go, PyPI, crates.io and `box.registries`). npm install scripts are off unless you set `installScripts`.
+- **Only an agent's own command gives files back**, such as a formatter's changes. Each path is checked first, and `.git`, `.claude`, git hooks, `.mcp.json`, `.gitattributes` and the pipeline's config are never written. Files a command deletes stay. What a check changes is thrown away.
+- **Each command gets a new container** with a memory and processor limit. Caches and `node_modules` stay in the story's own volumes, which are deleted when it ends.
+- **Agents are held tighter too.** Their file tools stay inside the worktree, they get no MCP servers, and git runs no hooks on their commits.
+
+An agent that needs a package the project lacks asks for it by name: `box add npm:<name>`, `pip:<name>` or `go:<module>`, with `@<version>` to pin one. Before anything is installed, the pipeline checks from outside the box that the package exists (agents sometimes invent names, and attackers register them), that the version is at least `box.packageAgeDays` old (7 by default), and that OSV lists no known vulnerabilities for it. Only the package name is sent. It is then installed in the box with the registries open and install scripts off. A writing agent's install changes the manifest and lockfile, so the risk policy holds the pull request for you; a reading agent's install lasts only for its run. Every request, refused or added, goes in the evidence log. Set `box.packages: 'report'` to turn this off: agents then only say what they need, under "Not done".
+
+An app that calls a local model through Ollama lists the models it needs: `ollama: { models: ['llama3.2:3b'] }` in the repo's config. Each command in a box then gets `OLLAMA_HOST=http://ollama:11434`, a gate to the Ollama already running on this computer. The gate passes chat, generate and embed requests (Ollama's and the OpenAI-style ones) for the listed models, one at a time, and shows only those models in the model list. Pulling, deleting, copying, creating or pushing models, and any other model, are refused and reported in the command's output and the evidence log. Ollama's own API has no login and can delete models, which is why the box never sees it directly. The app has to read the address from `OLLAMA_HOST`: inside a box, `localhost` is the box itself. Most tests should use saved replies; keep the real-model checks few, and make them check the shape of an answer rather than its words. `ollama.upstream` changes where the gate finds Ollama (`host.docker.internal:11434`). A skill can have programs of its own: list them under "Tools it needs" with exact versions, and they are built into an image once. That build is not behind the registry limit, and a tool's install scripts run in it, so list only tools you trust.
+
+Try a repo before turning it on. This runs its setup and checks here and in a box, and compares them. No agents run:
+
+```
+agent-pipeline box-try --repo <dir> --image node:22-bookworm
+```
+
+Not covered yet: previews, chat, Dependabot's checks and the release gate still run on your machine. Checks that need a database, a network service or `.git` do not work in a box. Each command's time and memory is written to `~/.agent-pipeline/boxes/usage.jsonl`.
 
 ### Previews: try a pull request before you merge it
 
@@ -253,9 +300,63 @@ Amounts are the CLI's estimate of usage at API prices. By default the agents run
 
 Each repo has its own runner, so repos are worked on side by side. A batch, and so a pull request, never spans two repos.
 
+## Plan usage
+
+On a Pro or Max plan, agents share the plan's 5-hour window and weekly limit with
+you. Claude Code reports how much of each is used only to its status line, so the
+pipeline reads it there:
+
+    agent-pipeline plan connect      # sets Claude Code's status line to a small script that saves each reading
+    agent-pipeline plan              # the latest reading and the estimate since
+    agent-pipeline plan disconnect
+
+A reading is taken whenever you use Claude Code yourself. Between readings the
+pipeline estimates from what its agents spend, at a rate it learns from the
+readings. New batches pause at `planPauseAt` (85% by default) until the window
+resets, and the crew stops waking at `crewPauseAt` (70%). When an agent hits a
+usage limit anyway, the runner waits until the reset time the limit names.
+Connecting replaces a status line you already have only if you pass `--replace`.
+
+## The crew
+
+Crew agents look after the repos rather than build stories. Each is a Markdown
+file in `~/.agent-pipeline/crew/`: its settings at the top and its responsibility
+below. The Crew screen edits them, and you can make new ones from a template.
+
+| Agent | Looks after |
+| --- | --- |
+| Steward | stopped runners, stories left marked running, flaky checks |
+| Base keeper | a base branch that fails setup or checks |
+| Setup doctor | a repo's pipeline settings |
+| Triage | one ranked view of the proposals across repos |
+| Crew lead | the morning brief |
+
+An agent only reads, then answers with the actions it wants. Each action is
+checked against the agent's file: **Allowed** happens, **Ask me** waits in
+Approvals, **Never** is refused. Trust caps that further: a new agent starts at
+**Watch**, where anything but a note is written as "would have", then **Suggest**
+(everything waits for you), **Act, then tell**, and **Own it**. Settings changes
+always wait for you, and nothing in the crew can merge.
+
+Agents talk to each other only through notes on the crew board: findings,
+blockers, questions and hand-offs. An agent woken by another's note gets the
+narrower of their two permissions. Notes for you show on the Bridge. Each agent
+is capped at 12 notes a day, and a thread closes after 3 replies.
+
+The crew is off until you switch it on. When it is on, the UI looks once a minute
+and wakes at most one agent, on its triggers: a runner stopping, a base branch
+failing, new proposals, a note addressed to it, or a schedule. **Dry run** asks an
+agent what it would do and carries out nothing.
+
+    agent-pipeline crew                      # the roster
+    agent-pipeline crew run steward --dry-run
+    agent-pipeline crew board
+
 ## What agents can and cannot do
 
-Every stage runs with an allow list, and anything off the list is denied. The planner and reviewer can only read. The implementer can edit files in its worktree and run the commands in `agentCommands`. No agent can commit, push, install packages, or open or merge a pull request; only the runner does that, after the checks and the review pass. The config is read from your main checkout, so an agent cannot turn `autoMerge` on.
+Every stage runs with an allow list, and anything off the list is denied. The planner and reviewer can only read. The implementer can edit files in its worktree and run the commands in `agentCommands`. No agent is given permission to commit, push, install packages, or open or merge a pull request; the runner does that, after the checks and the review pass. The config is read from your main checkout, so an agent cannot turn `autoMerge` on.
+
+An allow list is not a sandbox. An agent that may run the tests can also write a test, and that code runs as you. To contain it, use a [box](#boxes-run-the-code-in-a-container).
 
 ## Where things live
 

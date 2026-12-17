@@ -43,13 +43,17 @@ import {
 } from './apps.mjs'
 import { createHash } from 'node:crypto'
 import { spawn } from 'node:child_process'
-import { appendFileSync, createWriteStream, existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { appendFileSync, createWriteStream, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import path from 'node:path'
 import {
-  HOME, LABEL, MERGE_METHODS, MIN_STAGE_BUDGET, PIPELINE_BRANCH, BUG_CRITERIA, acceptanceCriteria, addRepo, agentEnv, dailyStop,
+  HELD_LABEL, HOME, LABEL, MERGE_METHODS, MIN_STAGE_BUDGET, PIPELINE_BRANCH, BUG_CRITERIA, acceptanceCriteria, addRepo, agentEnv, dailyStop,
   ensureLabels, ensureServices, gh, killChildren, killTree, loadRepoConfig, mergePr, must, pidAlive, readJson, record, repoPaths, repos, run, runAsync, setLabel,
   settings, spentToday, storyCriteria, subStoryNumbers, tail, takeSlot, writeJson
 } from './core.mjs'
+import { addEvidence } from './evidence.mjs'
+import { parseResetTime, planStop } from './plan-usage.mjs'
+import { mayAutoMerge, riskLine, sortChange } from './risk.mjs'
+import { AGENT_ARGS, agentBoxEnv, boxSettings, boxed, killBoxes, makeBox, needDocker, removeBox, runInBox } from './box.mjs'
 
 const MAX_FIX_ROUNDS = 2
 const MAX_REBUILDS = 1 // times a story is rebuilt because it did not combine with the batch
@@ -58,13 +62,14 @@ const MAX_BATCH = 10 // stories in one batch, and so in one pull request
 const LIMIT_RETRY_MINUTES = 15
 const USAGE_LIMIT = /usage limit|rate.?limit|limit reached|hit your .{0,20}limit|out of extra usage/i
 
+// Blocked, AlreadyDone and Halt are exported for the tests in test/, which throw them at the scheduler.
 /** The story cannot go on; it is labelled blocked and the rest of the batch carries on. */
-class Blocked extends Error {}
+export class Blocked extends Error {}
 /** The implementer found the story already done: labelled agent:done for the owner to close, not blocked. */
-class AlreadyDone extends Blocked {}
+export class AlreadyDone extends Blocked {}
 const ALREADY_DONE = /already (fully |been )?(implemented|done|in place|fixed|exists|present|handled|covered|on this branch|does)|nothing (left )?to (do|change|implement)|no (code )?change(s)? (is |are |was |were )?(needed|required|made)/i
 /** Stops the whole runner, not just the story: a spend cap or the plan's usage limit was reached. */
-class Halt extends Error {
+export class Halt extends Error {
   constructor(message, usageLimit = false) {
     super(message)
     this.usageLimit = usageLimit
@@ -76,6 +81,8 @@ let repo // { name, dir, cfg, paths, worktreeRoot, me }
 let state = { work: [], running: [] }
 // True for a scout started on its own (`agent-pipeline scout`): the runner owns status.json, so it is left alone.
 let standalone = false
+/** Set while replaying past stories (see replayRepo): nothing then reaches GitHub, the queue or the repo's memory. */
+let replaying = null
 // The first Halt of the current batch. Once set, no more agents start.
 let halt = null
 
@@ -153,11 +160,20 @@ function setWork(ctx, patch) {
 
 const stageNow = (ctx, stage) => setWork(ctx, { stage, stageStartedAt: new Date().toISOString() })
 
-const git = (gitArgs, cwd = repo.dir) => must('git', gitArgs, { cwd })
+/**
+ * For a repo with a box, git runs no hooks: they can live in the worktree (husky),
+ * where an agent may have changed them, and they would run on this computer.
+ */
+/** Adds to the repo's evidence log (see evidence.mjs). */
+const evidence = (key, kind, text, data) => (replaying ? null : addEvidence(repo.name, key, kind, text, data))
+
+const noHooks = () => (repo.cfg.box ? ['-c', 'core.hooksPath=/dev/null'] : [])
+const git = (gitArgs, cwd = repo.dir) => must('git', [...noHooks(), ...gitArgs], { cwd })
 const comment = (number, body) => gh(repo.dir, ['issue', 'comment', String(number), '--body-file', '-'], { input: body })
 
 /** Moves a story to a pipeline label. The status keeps the list a stopped runner has to put back in the queue. */
 function label(number, next) {
+  if (replaying) return
   setLabel(repo.dir, number, next)
   const running = state.running.filter((n) => n !== number)
   if (next === LABEL.running) running.push(number)
@@ -403,10 +419,43 @@ const writeAllowed = (ctx = {}) =>
   [
     'Read', 'Edit', 'Write', 'Glob', 'Grep',
     'Bash(git diff *)', 'Bash(git status *)', 'Bash(git log *)', 'Bash(git mv *)', 'Bash(git rm *)',
-    ...[...repo.cfg.agentCommands, ...(ctx.commands || [])].map((pattern) => `Bash(${pattern})`)
+    ...runnable([...repo.cfg.agentCommands, ...(ctx.commands || [])]).map((pattern) => `Bash(${pattern})`)
   ].join(',')
-const readAllowed = (commands = []) => [READ_ONLY_ALLOWED, ...commands.map((pattern) => `Bash(${pattern})`)].join(',')
+const readAllowed = (commands = []) => [READ_ONLY_ALLOWED, ...runnable(commands).map((pattern) => `Bash(${pattern})`)].join(',')
 const READ_ONLY = { tools: READ_ONLY_TOOLS, allowed: READ_ONLY_ALLOWED }
+
+// ---------------------------------------------------------------- the box
+
+/** The commands an agent may run, as it has to type them: through `box` in a repo that has one. */
+const runnable = (commands) =>
+  repo.cfg.box ? boxed([...commands, ...(commands.length && boxSettings(repo.cfg).packages === 'rules' ? ['add *'] : [])]) : commands
+
+/** The worktree's box, or null. A preview is started by a person and needs its ports, so it stays outside. */
+const boxOf = (ctx, tools = ctx.tools || []) =>
+  repo.cfg.box && !ctx.preview ? makeBox(repo.cfg, ctx.worktree, { env: resolve(repo.cfg.box.env, ctx) || {}, tools }) : null
+
+/** What an agent that runs commands has to know about its box. */
+const boxNote = (commands) =>
+  repo.cfg.box && commands.length
+    ? `
+- Those commands run in a Linux container that gets a copy of this worktree. Type \`box\` in
+  front, as listed, also where other instructions leave it out. Files a command changes are
+  copied back here. The container has no network.${
+    boxSettings(repo.cfg).packages === 'rules'
+      ? `
+  If the work needs a package the project does not have, ask for it by name, one at a time:
+  \`box add npm:<name>\`, \`box add pip:<name>\` or \`box add go:<module>\` (add @<version> to
+  pin one). It must exist, be at least ${boxSettings(repo.cfg).packageAgeDays} days old and have no known
+  vulnerabilities. Do not guess names: a refused request is recorded. A package that changes
+  the manifest or lockfile holds the pull request for the owner, so only add what the story
+  really needs. If it is refused, do the rest and add "Needs package: <name>, because <why>"
+  to notDone.`
+      : `
+  It cannot install packages. If the work needs a package the project does not have, do not
+  work around it: do the rest, and add "Needs package: <name>, because <why>" to notDone
+  (or to your summary).`
+  }`
+    : ''
 
 /** Waits for one of the `maxAgents` slots, which all repos share. */
 async function agentSlot(ctx, stage) {
@@ -428,7 +477,7 @@ async function agentSlot(ctx, stage) {
  * install packages; only this script publishes.
  */
 /** What the caps leave for an agent run now. `usedThisStage` is what a cut-off run of the same stage already spent. */
-function room(ctx, usedThisStage = 0) {
+export function room(ctx, usedThisStage = 0) { // exported for test/budgets.test.mjs
   const s = settings()
   const spent = ctx.stages.reduce((sum, st) => sum + st.costUsd, 0)
   return {
@@ -479,7 +528,8 @@ const CARRY_ON = `You were stopped part way through by a spending limit, and it 
 Carry on with the same task from where you stopped. Do not start again. When you are done,
 give your final answer in the required format.`
 
-async function agent(ctx, name, prompt, { schema, tools, allowed, resume, usedThisStage = 0, capUsd = Infinity, noWait = false, model: chosen = '', addDirs = [] }) {
+// Exported for test/budgets.test.mjs, which checks the daily cap stops it before any agent starts.
+export async function agent(ctx, name, prompt, { schema, tools, allowed, resume, usedThisStage = 0, capUsd = Infinity, noWait = false, model: chosen = '', addDirs = [], boxTools }) {
   const stage = `${ctx.prefix}${name}`
   // A skill run has one cap for all its stages, and nobody waits on it for a higher one.
   if (ctx.capUsd !== undefined) {
@@ -519,6 +569,13 @@ async function agent(ctx, name, prompt, { schema, tools, allowed, resume, usedTh
     const model = chosen || repo.cfg.models?.[role] || s[`${role}Model`] || repo.cfg.model || s.model
     if (model) cliArgs.push('--model', model)
     for (const dir of addDirs) cliArgs.push('--add-dir', dir)
+    const box = boxOf(ctx, boxTools)
+    if (box) {
+      cliArgs.push(...AGENT_ARGS)
+      // Restricted mode does not load the repo's own instructions, so hand them over.
+      const notes = path.join(ctx.worktree, 'CLAUDE.md')
+      if (existsSync(notes)) cliArgs.push('--append-system-prompt-file', notes)
+    }
     if (resume) cliArgs.push('--resume', resume)
 
     log(`${ctx.label} ${stage}`)
@@ -529,6 +586,7 @@ async function agent(ctx, name, prompt, { schema, tools, allowed, resume, usedTh
       cwd: ctx.worktree,
       input: prompt,
       baseEnv: agentEnv(),
+      env: box && allowed.includes('Bash(box ') ? agentBoxEnv(box, { giveBack: tools === WRITE_TOOLS, repo: repo.name, key: ctx.label }) : {},
       timeoutMs: 60 * 60 * 1000
     })
     writeFileSync(path.join(ctx.runDir, `${stage}.raw.json`), result.stdout || result.out)
@@ -584,8 +642,8 @@ async function agent(ctx, name, prompt, { schema, tools, allowed, resume, usedTh
   const part = name.match(/^(.*)-part(\d+)$/)
   const next = part ? `${part[1]}-part${Number(part[2]) + 1}` : `${name}-part2`
   return cutOff.sessionId
-    ? agent(ctx, next, CARRY_ON, { schema, tools, allowed, resume: cutOff.sessionId, usedThisStage: used, model: chosen, addDirs })
-    : agent(ctx, next, prompt, { schema, tools, allowed, resume, usedThisStage: used, model: chosen, addDirs })
+    ? agent(ctx, next, CARRY_ON, { schema, tools, allowed, resume: cutOff.sessionId, usedThisStage: used, model: chosen, addDirs, boxTools })
+    : agent(ctx, next, prompt, { schema, tools, allowed, resume, usedThisStage: used, model: chosen, addDirs, boxTools })
 }
 
 // ---------------------------------------------------------------- prompts
@@ -609,8 +667,10 @@ const bugCriteria = (issue) =>
     ? `\n\n## Acceptance criteria\nThis is a bug report without a checklist of its own, so it is held to these:\n${BUG_CRITERIA.map((c) => `- [ ] ${c}`).join('\n')}`
     : ''
 
-const repoRules = () =>
-  repo.cfg.rules.length ? `\n# Rules for this repository\n${repo.cfg.rules.map((r) => `- ${r}`).join('\n')}\n` : ''
+const repoRules = () => {
+  const rules = [...repo.cfg.rules, ...(replaying?.instructions ? [replaying.instructions] : [])]
+  return rules.length ? `\n# Rules for this repository\n${rules.map((r) => `- ${r}`).join('\n')}\n` : ''
+}
 
 function batchPrompt(stories, feature) {
   const about = feature
@@ -686,7 +746,7 @@ ${repoRules()}${recallBlock(repo.name, `${issue.title} ${issue.body}`)}${addOnBl
 
 function implementPrompt(issue, plan, note) {
   const commands = repo.cfg.agentCommands.length
-    ? `You may run these commands: ${repo.cfg.agentCommands.map((c) => `\`${c}\``).join(', ')}.`
+    ? `You may run these commands: ${runnable(repo.cfg.agentCommands).map((c) => `\`${c}\``).join(', ')}.`
     : 'You cannot run project commands.'
   return `You are implementing one user story in this repository. You are in a git worktree on a
 branch made for this work.
@@ -702,7 +762,7 @@ ${JSON.stringify(plan, null, 2)}
   the story notes point at before writing new ones.
 - Add or extend tests for new or changed behaviour.
 - ${commands} Other commands are denied. The pipeline runs the full checks after you
-  (${repo.cfg.checks.map((c) => c.name).join(', ') || 'none configured'}) and sends you any failures.
+  (${repo.cfg.checks.map((c) => c.name).join(', ') || 'none configured'}) and sends you any failures.${boxNote(repo.cfg.agentCommands)}
 - Do not commit, push, or touch files outside this directory.
 ${repoRules()}${recallBlock(repo.name, `${issue.title} ${issue.body} ${plan.summary || ''}`, (plan.files || []).map((f) => f.path))}${addOnBlock(repo, 'implement', plan.files ? plan.files.map((f) => f.path) : undefined)}
 Return, for every acceptance criterion, whether it is done and how. Be accurate: an
@@ -795,6 +855,7 @@ const slug = (title) =>
   title.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 40)
 
 function removeWorktree(dir) {
+  if (repo.cfg.box) removeBox(dir)
   if (!existsSync(dir)) return
   if (!run('git', ['worktree', 'remove', '--force', dir], { cwd: repo.dir }).ok) {
     rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 500 })
@@ -857,6 +918,7 @@ function clearSetupFailure() {
 /** Starts the repo's services if they are down. One that stays down stops the runner. */
 async function services(ctx) {
   try {
+    if (boxOf(ctx)) await needDocker()
     await ensureServices(repo.cfg, ctx.worktree || repo.dir, (line) => log(`${ctx.label} ${line}`))
   } catch (error) {
     // A preview only fails; the runner's alert is for the runner.
@@ -876,7 +938,10 @@ async function setup(ctx) {
     let result
     for (let attempt = 1; attempt <= 3; attempt++) {
       if (halt) throw halt
-      result = await runAsync(command, [], { cwd: ctx.worktree, shell: true, timeoutMs: 20 * 60 * 1000 })
+      const box = boxOf(ctx)
+      result = box
+        ? await runInBox(box, command, { install: true })
+        : await runAsync(command, [], { cwd: ctx.worktree, shell: true, timeoutMs: 20 * 60 * 1000 })
       if (result.ok) break
       if (attempt < 3) {
         log(`${ctx.label} setup step failed; trying it again in 30 seconds`)
@@ -901,13 +966,14 @@ async function prepareWorktree(ctx, from) {
   })
   // What the reviewer compares the finished work against.
   ctx.start = git(['rev-parse', 'HEAD'], ctx.worktree)
+  evidence(ctx.label, 'started', `Worktree ready at commit ${ctx.start.slice(0, 8)}${repo.cfg.box ? '; its commands run in a box' : ''}`, { commit: ctx.start })
   copyEnv(ctx)
   await setup(ctx)
 }
 
 function commit(ctx, subject, body) {
   git(['add', '-A'], ctx.worktree)
-  must('git', ['commit', '-F', '-'], {
+  must('git', [...noHooks(), 'commit', '-F', '-'], {
     cwd: ctx.worktree,
     input: `${subject}\n\n${body}\n\nCo-Authored-By: Claude <noreply@anthropic.com>\n`
   })
@@ -923,14 +989,16 @@ function commit(ctx, subject, body) {
 async function runCheck(ctx, check, kind) {
   const file = `${kind}-${check.name.replace(/[^A-Za-z0-9]+/g, '-')}`
   for (let attempt = 0; ; attempt++) {
-    const result = await runAsync(resolve(check.run, ctx), [], {
-      cwd: ctx.worktree,
-      shell: true,
-      env: resolve(check.env, ctx) || {},
-      timeoutMs: (check.timeoutMinutes || 20) * 60 * 1000
-    })
+    const env = resolve(check.env, ctx) || {}
+    const timeoutMs = (check.timeoutMinutes || 20) * 60 * 1000
+    const box = boxOf(ctx)
+    const result = box
+      ? await runInBox(box, resolve(check.run, ctx), { env, timeoutMs })
+      : await runAsync(resolve(check.run, ctx), [], { cwd: ctx.worktree, shell: true, env, timeoutMs })
     writeFileSync(path.join(ctx.runDir, `${file}${attempt ? `-run-${attempt + 1}` : ''}.log`), result.out)
     result.flaky = result.ok && attempt > 0
+    if (result.refusedHosts?.length) evidence(ctx.label, 'gate', `The package gate refused ${result.refusedHosts.join(', ')} during ${check.name}`)
+    if (result.refusedModels?.length) evidence(ctx.label, 'gate', `The model gate refused ${result.refusedModels.join('; ')} during ${check.name}`)
     if (result.ok || check.noNewFindings || attempt >= (check.retries || 0)) return result
     log(`${ctx.label} ${check.name} failed; running it again to rule out a flaky failure`)
   }
@@ -1028,6 +1096,7 @@ async function runChecks(ctx, kind) {
   if (failures.length) {
     failures.unshift('Every check below passed on the base branch before your change, so these failures come from the change.')
   }
+  evidence(ctx.label, 'checks', failures.length ? `${kind}: ${[...failed].join(', ')} failed` : `${kind}: checks passed${ctx.checks.length ? ` (${ctx.checks.join('; ')})` : ''}`)
   return { ok: failures.length === 0, report: failures.join('\n\n') }
 }
 
@@ -1054,6 +1123,11 @@ async function build(ctx, plan, note, resumeWhy = null, firstPrompt = null) {
     const report = result.output
     session = result.sessionId
     if (round > 0) learn(ctx, report.lessons)
+    for (const line of report.notDone || []) {
+      if (!/^needs package:/i.test(line)) continue
+      log(`${ctx.label} ${line}`)
+      evidence(ctx.label, 'package', line)
+    }
 
     if (!git(['status', '--porcelain'], ctx.worktree)) {
       // Nothing to change because the work is already there (often a duplicate story): not a failure.
@@ -1077,6 +1151,8 @@ async function build(ctx, plan, note, resumeWhy = null, firstPrompt = null) {
       await agent(ctx, `review-${round + 1}`, reviewPrompt(ctx.issue, ctx.start, changedFiles(ctx), ctx.checks), { schema: REVIEW_SCHEMA, ...READ_ONLY })
     ).output
     propose(ctx, review.followUps, 'review')
+    const met = review.criteria.filter((c) => c.met).length
+    evidence(ctx.label, 'review', `Review ${review.verdict === 'pass' ? 'passed' : 'failed'}, ${met} of ${review.criteria.length} criteria met${review.problems.length ? `; ${review.problems.length} problem(s)` : ''}`, { round: round + 1 })
     if (review.verdict === 'pass') return { report, review }
     const unmet = review.criteria.filter((c) => !c.met).map((c) => `- Not met: ${c.criterion}\n  ${c.evidence}`)
     feedback = `## Review failed\n${[...unmet, ...review.problems.map((p) => `- ${p}`)].join('\n')}`
@@ -1089,6 +1165,7 @@ async function build(ctx, plan, note, resumeWhy = null, firstPrompt = null) {
 
 /** Lessons a fix round taught, kept for later agents. */
 function learn(ctx, lessons) {
+  if (replaying) return
   try {
     const added = addMemories(repo.name, lessons, { kind: ctx.skillName ? 'skill' : 'fix', skill: ctx.skillName || null, story: ctx.issue.number || null, batch: ctx.batch?.stamp || null })
     if (added.length) log(`${ctx.label} memory: learned ${added.length} ${added.length === 1 ? 'lesson' : 'lessons'}: ${firstLine(added[0].text)}`)
@@ -1099,6 +1176,7 @@ function learn(ctx, lessons) {
 
 /** Stories an agent thinks are worth doing, kept for the owner to approve or dismiss. */
 function propose(ctx, followUps, kind) {
+  if (replaying) return []
   try {
     const open = readyAndOpenTitles()
     const added = addProposals(repo.name, followUps, { kind, story: ctx.issue.number || null, skill: ctx.skillName || null }, open)
@@ -1157,23 +1235,37 @@ function writeSummary(ctx, outcome, detail) {
   })
 }
 
+/**
+ * What a story that did not make it ends as. Taken out of `fail` unchanged, so the
+ * tests can check it without GitHub: a Halt puts the story back, it never blocks it.
+ */
+export const outcomeFor = (error, number) => (error instanceof Halt ? 'halted' : error instanceof AlreadyDone && number ? 'done' : 'blocked')
+
 /** A story did not make it: back in the queue after a Halt, blocked with a comment otherwise. */
 function fail(ctx, error) {
+  if (replaying) {
+    const outcome = error instanceof Halt ? 'halted' : error instanceof AlreadyDone ? 'done' : 'blocked'
+    if (error instanceof Halt) halt ??= error
+    log(`${ctx.label} ${outcome}: ${firstLine(error.message)}`)
+    ctx.failure = error.message
+    writeSummary(ctx, outcome, error.message)
+    if (repo.cfg.box) removeBox(ctx.worktree)
+    setWork(ctx, null)
+    return outcome
+  }
   const number = ctx.issue.number
   const detail = error.message
-  let outcome = 'blocked'
-  if (error instanceof Halt) {
+  const outcome = outcomeFor(error, number)
+  if (outcome === 'halted') {
     // Not the story's fault: put it back in the queue. The runner stops.
     halt ??= error
-    outcome = 'halted'
     log(`${ctx.label} halted: ${firstLine(detail)}`)
     try {
       label(number, LABEL.ready)
     } catch (inner) {
       log(`could not update issue #${number}: ${inner.message}`)
     }
-  } else if (error instanceof AlreadyDone && number) {
-    outcome = 'done'
+  } else if (outcome === 'done') {
     log(`${ctx.label} already done: ${firstLine(detail)}`)
     try {
       label(number, LABEL.done)
@@ -1203,6 +1295,8 @@ function fail(ctx, error) {
     }
   }
   writeSummary(ctx, outcome, detail)
+  evidence(ctx.label, outcome, firstLine(detail))
+  if (repo.cfg.box) removeBox(ctx.worktree) // a blocked story keeps its worktree; its next try gets a new box
   setWork(ctx, null)
   return outcome
 }
@@ -1217,12 +1311,12 @@ const wipBranch = (ctx) => `agent-wip/story-${ctx.issue.number}`
 const wipFile = (ctx) => path.join(repo.paths.dir, String(ctx.issue.number), 'resume.json')
 
 async function saveWip(ctx, why) {
-  if (!ctx.issue.number || !ctx.plan || !existsSync(ctx.worktree)) return
+  if (replaying || !ctx.issue.number || !ctx.plan || !existsSync(ctx.worktree)) return
   try {
     await gitLock(() => {
       if (!git(['status', '--porcelain'], ctx.worktree)) return
       git(['add', '-A'], ctx.worktree)
-      must('git', ['commit', '-m', `Unfinished: ${ctx.issue.title} (#${ctx.issue.number})`], { cwd: ctx.worktree })
+      must('git', [...noHooks(), 'commit', '-m', `Unfinished: ${ctx.issue.title} (#${ctx.issue.number})`], { cwd: ctx.worktree })
       git(['branch', '-f', wipBranch(ctx), 'HEAD'], ctx.worktree)
       // Leave the worktree as it was, with the changes uncommitted, for a person to look at.
       git(['reset', '--mixed', 'HEAD~1'], ctx.worktree)
@@ -1258,11 +1352,26 @@ async function applyWip(ctx) {
 }
 
 function clearWip(ctx) {
+  if (replaying) return
   run('git', ['branch', '-D', wipBranch(ctx)], { cwd: repo.dir })
   rmSync(wipFile(ctx), { force: true })
 }
 
 // ---------------------------------------------------------------- one story
+
+/**
+ * Merges the batch branch into a story's worktree. Returns '' when it merged, or
+ * why not, with the merge aborted. Taken out of `land` unchanged so test/land.test.mjs
+ * can run it on a real repo without a runner; `hooks` is only passed by the tests.
+ */
+export async function mergeBatchInto(worktree, batchBranch, hooks = noHooks()) {
+  const merge = await gitLock(() => run('git', [...hooks, 'merge', '--no-edit', batchBranch], { cwd: worktree }))
+  if (!merge.ok) {
+    run('git', ['merge', '--abort'], { cwd: worktree })
+    return `it conflicts with work merged earlier in the batch.\n\n\`\`\`\n${tail(merge.out, 15)}\n\`\`\``
+  }
+  return ''
+}
 
 /**
  * Brings a story that passed into the batch branch. Returns '' when it is in, or
@@ -1276,11 +1385,8 @@ async function land(ctx, batch, report) {
     // Other stories were merged since this one was cut. What passed alone has to pass with them.
     log(`${ctx.label} combining with the batch`)
     stageNow(ctx, 'combine')
-    const merge = await gitLock(() => run('git', ['merge', '--no-edit', batch.branch], { cwd: ctx.worktree }))
-    if (!merge.ok) {
-      run('git', ['merge', '--abort'], { cwd: ctx.worktree })
-      return `it conflicts with work merged earlier in the batch.\n\n\`\`\`\n${tail(merge.out, 15)}\n\`\`\``
-    }
+    const conflict = await mergeBatchInto(ctx.worktree, batch.branch)
+    if (conflict) return conflict
     await setup(ctx) // the merged work may have changed the dependencies
     const checks = await verify(ctx, 'combine')
     if (!checks.ok) return `the checks fail once it is combined with the rest of the batch.\n\n${checks.report}`
@@ -1306,7 +1412,7 @@ async function runStory(story, batch) {
       if (!inline) await prepareWorktree(ctx, batch.branch)
 
       // Continue from what an earlier, stopped attempt left, if it still applies.
-      const saved = attempt === 0 ? loadWip(ctx) : null
+      const saved = attempt === 0 && !replaying ? loadWip(ctx) : null
       let plan
       let resumeWhy = null
       if (saved && (await applyWip(ctx))) {
@@ -1316,6 +1422,7 @@ async function runStory(story, batch) {
         resumeWhy = saved.why
       } else {
         plan = (await agent(ctx, 'plan', planPrompt(issue, note), { schema: PLAN_SCHEMA, ...READ_ONLY })).output
+        evidence(ctx.label, 'plan', `Planned: ${firstLine(plan.summary || '')}`)
         if (plan.needsHuman) throw new Blocked(`The planner needs a decision:\n\n${plan.question || plan.summary}`)
       }
       ctx.plan = plan
@@ -1331,6 +1438,7 @@ async function runStory(story, batch) {
       if (!problem) {
         Object.assign(story, built, { checks: ctx.checks })
         log(`${ctx.label} merged into ${batch.branch}`)
+        evidence(ctx.label, 'landed', `Passed; added to ${batch.branch}`)
         clearWip(ctx)
         setWork(ctx, null)
         return 'merged'
@@ -1355,18 +1463,18 @@ const normalPath = (file) => String(file).replace(/\\/g, '/').replace(/^\.\//, '
 const numbersOf = (stories) => stories.map((s) => `#${s.number}`).join(', ')
 
 /**
- * One after another, in number order: the fallback when the batch cannot be split safely.
+ * One after another, in the order given: the fallback when the batch cannot be split safely.
  * This is only an order (`after`). A story that fails does not take the next one with it,
  * unless the planner said that one builds on it (`dependsOn`).
  */
-function chain(stories) {
+export function chain(stories) { // exported, with applySplit and runStories, for test/schedule.test.mjs
   stories.forEach((story, i) => {
     story.after = i ? [stories[i - 1].number] : []
   })
 }
 
 /** Takes the planner's split, and makes sure no two stories that edit the same file run at once. */
-function applySplit(stories, plan) {
+export function applySplit(stories, plan) {
   const inBatch = new Map(stories.map((s) => [s.number, s]))
   for (const story of stories) {
     const entry = (plan.stories || []).find((p) => p.number === story.number) || {}
@@ -1432,8 +1540,11 @@ async function planBatch(batch, ctx, stories) {
   }
 }
 
-/** Runs the stories, as many at once as `maxAgents` and their dependencies allow. */
-function runStories(batch, stories) {
+/**
+ * Runs the stories, as many at once as `maxAgents` and their dependencies allow.
+ * `start`, `block` and `halted` are only passed by the tests, to stand in for the agents and GitHub.
+ */
+export function runStories(batch, stories, { start = (story) => runStory(story, batch), block = fail, halted = () => halt } = {}) {
   const waiting = new Map(stories.map((s) => [s.number, s]))
   const running = new Set()
   const merged = new Set()
@@ -1442,14 +1553,14 @@ function runStories(batch, stories) {
   return new Promise((done) => {
     const pump = () => {
       let again = true
-      while (again && !halt) {
+      while (again && !halted()) {
         again = false
         for (const story of waiting.values()) {
           const lost = story.dependsOn.find((n) => failed.has(n))
           if (lost) {
             waiting.delete(story.number)
             failed.add(story.number)
-            story.outcome = fail(story.ctx, new Blocked(`This story builds on #${lost}, which did not finish. Unblock #${lost} and queue both again.`))
+            story.outcome = block(story.ctx, new Blocked(`This story builds on #${lost}, which did not finish. Unblock #${lost} and queue both again.`))
             again = true
             continue
           }
@@ -1458,18 +1569,43 @@ function runStories(batch, stories) {
           if (!story.after.every((n) => merged.has(n) || failed.has(n))) continue
           waiting.delete(story.number)
           running.add(story.number)
-          runStory(story, batch).then((outcome) => {
-            story.outcome = outcome
-            running.delete(story.number)
-            ;(outcome === 'merged' ? merged : failed).add(story.number)
-            pump()
-          })
+          // A story that throws, even while recording its own failure, must not leave the batch waiting forever.
+          Promise.resolve()
+            .then(() => start(story))
+            .catch((error) => {
+              try {
+                return block(story.ctx, error)
+              } catch {
+                return 'blocked'
+              }
+            })
+            .then((outcome) => {
+              story.outcome = outcome
+              running.delete(story.number)
+              // Work found already done is there to build on, like merged work.
+              ;(outcome === 'merged' || outcome === 'done' ? merged : failed).add(story.number)
+              pump()
+            })
         }
       }
       if (running.size > 0) return
-      if (waiting.size > 0 && !halt) {
+      if (waiting.size > 0 && !halted()) {
         // Nothing is running and nothing can start: the dependencies go in a circle.
-        const next = waiting.values().next().value
+        // Break it at a story in the circle, so one that only hangs off it still waits.
+        const waitsOn = (s) => [...s.dependsOn, ...s.after].filter((n) => waiting.has(n))
+        const inCircle = (s) => {
+          const seen = new Set()
+          const walk = [...waitsOn(s)]
+          while (walk.length) {
+            const n = walk.pop()
+            if (n === s.number) return true
+            if (seen.has(n)) continue
+            seen.add(n)
+            walk.push(...waitsOn(waiting.get(n)))
+          }
+          return false
+        }
+        const next = [...waiting.values()].find(inCircle) || waiting.values().next().value
         log(`#${next.number} starts without waiting for ${[...next.dependsOn, ...next.after].map((n) => `#${n}`).join(', ')}: they wait for each other`)
         next.dependsOn = []
         next.after = []
@@ -1498,6 +1634,8 @@ ${story.report.notDone?.length ? `\n**Not done**\n${story.report.notDone.map((n)
 /** Pushes the batch branch and opens the one pull request. Returns its URL. */
 function publish(batch, merged, left, cost) {
   git(['push', '--force-with-lease', '-u', 'origin', batch.branch], batch.worktree)
+  const policy = repo.cfg.risk || {}
+  batch.risk = sortChange(git(['diff', `origin/${batch.base}...${batch.branch}`], batch.worktree), { protect: policy.protect || [], defaults: policy.defaults !== false })
   const solo = batch.size === 1
   const feature = batch.feature
   const top = feature?.parents[0]
@@ -1528,6 +1666,8 @@ ${batch.shared.review.criteria.map((c) => `- [${c.met ? 'x' : ' '}] ${c.criterio
     parts.push(`## Not in this pull request
 ${left.map((s) => `- #${s.number} ${s.issue.title}: ${s.outcome === 'halted' ? 'back in the queue' : s.outcome === 'done' ? 'already done, see the issue' : 'blocked, see the issue'}`).join('\n')}`)
   }
+  parts.push(`## Risk
+${riskLine(batch.risk)}${batch.risk.reasons.map((r) => `\n- \`${r.file}\`: ${r.why}`).join('')}`)
   parts.push(`Built and checked locally by the agent pipeline in clean worktrees${solo ? '' : ', one per story; each story was checked again after it was combined with the others'}.
 Estimated usage: $${cost.toFixed(2)} at API prices
 
@@ -1539,6 +1679,36 @@ Estimated usage: $${cost.toFixed(2)} at API prices
     ['pr', 'create', '--base', batch.base, '--head', batch.branch, '--title', title, '--body-file', '-'],
     { input: parts.join('\n\n') }
   )
+}
+
+/**
+ * Keeps what the Approvals screen shows about a pull request: its risk and its stories.
+ * A held one gets the held label, so it shows on GitHub too.
+ */
+function recordChange(batch, pr, merged, all) {
+  const number = Number(pr.match(/\/pull\/(\d+)/)?.[1]) || 0
+  if (!number) return
+  const risk = batch.risk
+  writeJson(path.join(repo.paths.dir, 'changes', `${number}.json`), {
+    number,
+    url: pr,
+    branch: batch.branch,
+    base: batch.base,
+    at: new Date().toISOString(),
+    level: risk.level,
+    reasons: risk.reasons,
+    kinds: risk.kinds,
+    stories: merged.map((s) => ({ number: s.number, title: s.issue.title, met: s.review?.criteria.filter((c) => c.met).length || 0, criteria: s.review?.criteria.length || 0, fixRounds: s.ctx.stages.filter((x) => x.stage.includes('fix-')).length })),
+    left: all.filter((s) => s.outcome !== 'merged').map((s) => ({ number: s.number, title: s.issue.title, outcome: s.outcome })),
+    costUsd: Number([...new Set([...all.map((s) => s.ctx)])].flatMap((w) => w.stages).reduce((sum, s) => sum + s.costUsd, 0).toFixed(4))
+  })
+  evidence(`pr ${number}`, 'policy', riskLine(risk), { level: risk.level, reasons: risk.reasons, stories: merged.map((s) => s.number) })
+  for (const story of merged) evidence(story.ctx.label, 'opened', `In pull request #${number}`)
+  if (risk.level === 'held') {
+    const added = run('gh', ['pr', 'edit', pr, '--add-label', HELD_LABEL], { cwd: repo.dir })
+    if (!added.ok) log(`could not label ${pr} as held: ${firstLine(added.out)}`)
+    log(`policy: ${pr} is held for your approval: ${risk.reasons.map((r) => `${r.file} (${r.why.toLowerCase()})`).join(', ')}`)
+  }
 }
 
 /** Moves the feature's own issues on once a batch of its sub-stories is over, and says where it stands. */
@@ -1712,6 +1882,7 @@ async function runBatch(issues, base, feature = null) {
         comment(story.number, `The agent pipeline opened ${pr}${solo ? '' : `, which also holds ${numbersOf(merged.filter((s) => s !== story)) || 'no other stories'}`}. It needs a person to review and merge.`)
       }
       log(`done: ${pr} closes ${numbersOf(merged)}`)
+      recordChange(batch, pr, merged, all)
       announce('pr-opened', { pr })
     } catch (error) {
       for (const story of merged) story.outcome = fail(story.ctx, error)
@@ -1727,11 +1898,16 @@ async function runBatch(issues, base, feature = null) {
       if (!pr) run('git', ['branch', '-D', batch.branch], { cwd: repo.dir })
     })
   }
-  // Only a batch in which everything passed is merged without a person.
-  if (pr && repo.cfg.autoMerge && merged.length === all.length) {
+  // Only a batch in which everything passed, and the risk policy allows, is merged without a person.
+  const allIn = merged.length === all.length
+  if (pr && repo.cfg.autoMerge && allIn && mayAutoMerge(repo.cfg.autoMerge, batch.risk?.level || 'normal')) {
     const said = await autoMerge(pr)
     log(`auto-merge: ${firstLine(said)}`)
     if (/merged it automatically/.test(said)) announce('pr-merged', { pr })
+    run('gh', ['pr', 'comment', pr, '--body-file', '-'], { cwd: repo.dir, input: said })
+  } else if (pr && repo.cfg.autoMerge && allIn) {
+    const said = `The agent pipeline did not merge this automatically. ${riskLine(batch.risk)}${batch.risk.level === 'held' ? ' Approve it on the Approvals screen, or send it back.' : ''}`
+    log(`auto-merge: not merging ${pr}: ${riskLine(batch.risk)}`)
     run('gh', ['pr', 'comment', pr, '--body-file', '-'], { cwd: repo.dir, input: said })
   } else if (pr && repo.cfg.autoMerge) {
     const left = all.filter((s) => s.outcome !== 'merged').map((s) => `#${s.number}`)
@@ -1836,6 +2012,7 @@ function changedFiles(ctx) {
 
 /** Starts the skills that listen for a pipeline event. */
 function announce(event, input) {
+  if (replaying) return
   try {
     const started = fireEvent(repo, event, input)
     if (started.length) log(`skills: ${started.join(', ')} started on ${event}`)
@@ -1881,7 +2058,7 @@ ${asks(skill)}`
  * failures of the blocking ones, for a fix round, or ''.
  */
 async function runGates(ctx, round) {
-  if (ctx.skillRun) return ''
+  if (ctx.skillRun || replaying) return ''
   const files = changedFiles(ctx)
   const gates = listSkills([{ name: repo.name, path: repo.dir }]).filter(
     (k) => k.dir && k.settings.enabled && k.settings.events.includes('after-checks') && appliesTo(k, repo.name) && touches(k.settings.paths, files)
@@ -1897,6 +2074,7 @@ async function runGates(ctx, round) {
         allowed: readAllowed(skill.settings.commands),
         model: skill.settings.model,
         addDirs: [skill.dir],
+        boxTools: skill.settings.tools,
         capUsd: skill.settings.capUsd || 5,
         noWait: true
       })
@@ -1974,14 +2152,16 @@ ${skillText(skill)}
 
 ${subject.text}
 
-Follow the skill. Return a summary of what you found, the findings (most important
+${repo.cfg.box && skill.settings.commands.length ? `You may run: ${runnable(skill.settings.commands).map((c) => `\`${c}\``).join(', ')}. Other commands are denied.${boxNote(skill.settings.commands)}
+
+` : ''}Follow the skill. Return a summary of what you found, the findings (most important
 first, each with its files), and a verdict: "fail" if what the skill checks fails, "pass"
 if it passes, "none" if the skill does not judge pass or fail.
 ${asks(skill)}${recallBlock(repo.name, `${skill.description} ${skill.body}`)}`
 }
 
 function skillEditPrompt(skill, subject, commands) {
-  const allowed = [...repo.cfg.agentCommands, ...commands]
+  const allowed = runnable([...repo.cfg.agentCommands, ...commands])
   return `You are running a skill on this repository, in a git worktree on a branch of its own.
 
 ${skillText(skill)}
@@ -1993,7 +2173,7 @@ Follow the skill and make the changes it asks for.
 - ${allowed.length ? `You may run: ${allowed.map((c) => `\`${c}\``).join(', ')}.` : 'You cannot run project commands.'} Other commands are denied, and so is
   anything chained (cd, &&, ;, pipes): one plain command per call, from the directory you are in.
 - Do not commit or push. The pipeline runs the checks (${repo.cfg.checks.map((c) => c.name).join(', ') || 'none'})
-  after you and sends you any failures, and a reviewer reads the change.
+  after you and sends you any failures, and a reviewer reads the change.${boxNote(allowed)}
 ${repoRules()}${recallBlock(repo.name, `${skill.description} ${skill.body}`)}
 Return a summary, and in criteria each thing you did and how (done: true). List anything
 you could not do under notDone.`
@@ -2025,6 +2205,7 @@ export async function runSkill(dir, { id, trigger = 'manual', input = {} }) {
     model: s.model,
     addDirs: [skill.dir],
     commands: s.commands,
+    tools: s.tools,
     batch: { stamp: record.id, base, baseline: {} }
   }
   const spent = () => ctx.stages.reduce((sum, st) => sum + st.costUsd, 0)
@@ -2032,6 +2213,7 @@ export async function runSkill(dir, { id, trigger = 'manual', input = {} }) {
   let finished = false
   process.on('exit', () => {
     killChildren()
+    killBoxes()
     if (!finished) updateRun(runDir, { status: 'stopped', pid: null, endedAt: now(), costUsd: spent(), stage: '' })
   })
   process.on('SIGINT', () => process.exit(130))
@@ -2085,6 +2267,7 @@ export async function runSkill(dir, { id, trigger = 'manual', input = {} }) {
       })
       if (s.commands.length) {
         step('setting up the worktree')
+        if (boxOf(ctx)) await needDocker()
         copyEnv(ctx)
         await setup(ctx)
       }
@@ -2144,6 +2327,7 @@ export async function runPreview(dir, { pr = null, chat = null } = {}) {
   }
   process.on('exit', () => {
     killChildren()
+    killBoxes()
     end({ status: 'stopped', reason: 'its process ended' })
   })
   process.on('SIGINT', () => process.exit(130))
@@ -2411,6 +2595,7 @@ function takeLock() {
   writeFileSync(repo.paths.lock, String(process.pid))
   process.on('exit', () => {
     killChildren()
+    killBoxes()
     rmSync(repo.paths.lock, { force: true })
     try {
       writeJson(repo.paths.status, { ...state, state: 'stopped', pid: null, updatedAt: new Date().toISOString() })
@@ -2426,8 +2611,14 @@ function takeLock() {
  * On a subscription the usage limit resets by itself, so the runner waits for
  * it instead of stopping. Returns false if the agents fail for another reason.
  */
-async function waitForUsageLimit() {
-  log(`Usage limit reached. Trying again every ${LIMIT_RETRY_MINUTES} minutes; queued stories stay queued.`)
+async function waitForUsageLimit(message = '') {
+  // The message usually says when: "resets 3:45pm". Then sleep until just after it.
+  let resetAt = parseResetTime(message)
+  log(
+    resetAt
+      ? `Usage limit reached. It resets ${new Date(resetAt).toLocaleString()}; waiting until then. Queued stories stay queued.`
+      : `Usage limit reached. Trying again every ${LIMIT_RETRY_MINUTES} minutes; queued stories stay queued.`
+  )
   // Limits are per model, so a change of model in the UI is worth trying at once.
   const models = () => {
     const s = settings()
@@ -2436,7 +2627,9 @@ async function waitForUsageLimit() {
   for (;;) {
     setStatus({ state: 'paused', note: 'Waiting for the Claude usage limit to reset, or for another model to be chosen' })
     const before = models()
-    for (let waited = 0; waited < LIMIT_RETRY_MINUTES * 60 && models() === before; waited += 10) await sleep(10)
+    const wait = resetAt ? Math.max(60, Math.ceil((resetAt - Date.now()) / 1000) + 60) : LIMIT_RETRY_MINUTES * 60
+    resetAt = null // past the reset, fall back to trying every few minutes
+    for (let waited = 0; waited < wait && models() === before; waited += 10) await sleep(10)
     if (models() !== before) log('The model was changed. Trying it now.')
     const model = repo.cfg.model || settings().model
     const probe = await runAsync('claude', ['-p', '--output-format', 'json', '--permission-mode', 'dontAsk', '--max-budget-usd', '1', ...(model ? ['--model', model] : [])], {
@@ -2465,7 +2658,7 @@ async function waitForUsageLimit() {
 }
 
 /** How many queued stories the next batch may take. */
-function batchSize() {
+export function batchSize() { // exported for test/budgets.test.mjs
   const s = settings()
   return s.useApiKey ? Math.max(1, Math.min(MAX_BATCH, s.maxStoriesPerDay - spentToday().stories)) : MAX_BATCH
 }
@@ -2506,6 +2699,146 @@ async function reloadConfig() {
 }
 
 /** Runs the scout once, now, beside whatever the runner is doing (the UI's "Look for proposals now"). */
+// ---------------------------------------------------------------- replays
+
+/** Where a replay keeps its results: runs/<repo>/evals/<id>.json, and its stories' records beside it. */
+const evalFile = (id) => path.join(repo.paths.dir, 'evals', `${id}.json`)
+
+/** The commit a story's merged pull request was built on: the base just before it was merged. */
+function baseOfStory(number) {
+  const refs = JSON.parse(gh(repo.dir, ['issue', 'view', String(number), '--json', 'closedByPullRequestsReferences'])).closedByPullRequestsReferences || []
+  for (const ref of refs) {
+    const pr = JSON.parse(gh(repo.dir, ['pr', 'view', String(ref.number), '--json', 'state,mergeCommit,number']))
+    if (pr.state !== 'MERGED' || !pr.mergeCommit?.oid) continue
+    git(['fetch', '--quiet', 'origin', pr.mergeCommit.oid])
+    return { pr: pr.number, base: git(['rev-parse', `${pr.mergeCommit.oid}^1`]) }
+  }
+  return null
+}
+
+/** The run that took the story to its pull request: what the replay is compared with. */
+function originalRun(number) {
+  const dir = path.join(repo.paths.dir, String(number))
+  if (!existsSync(dir)) return null
+  for (const stamp of readdirSync(dir).sort().reverse()) {
+    const summary = readJson(path.join(dir, stamp, 'summary.json'), null)
+    if (summary?.outcome === 'review') return { costUsd: summary.costUsd, fixRounds: summary.fixRounds, minutes: summary.minutes, stamp }
+  }
+  return null
+}
+
+/** Averages for one side of the comparison. */
+export function scoreSide(rows) {
+  const done = rows.filter(Boolean)
+  const avg = (key) => (done.length ? Number((done.reduce((sum, r) => sum + (Number(r[key]) || 0), 0) / done.length).toFixed(2)) : 0)
+  return { stories: done.length, passed: done.filter((r) => r.passed).length, costUsd: avg('costUsd'), fixRounds: avg('fixRounds'), minutes: avg('minutes') }
+}
+
+/** Fewer replayed stories than this say too little to adopt a change on. */
+const REPLAY_MIN = 10
+
+/** The verdict: better only when it passes at least as many, and costs and fix rounds are no worse. */
+export function verdict(current, candidate, minStories = REPLAY_MIN) {
+  if (!candidate.stories) return { better: false, text: 'Nothing was replayed.' }
+  if (candidate.stories < minStories) {
+    const v = verdict(current, candidate, 0)
+    return { better: false, text: `${v.text.replace(/ Ready to adopt\.$/, '')} But ${candidate.stories} ${candidate.stories === 1 ? 'story is' : 'stories are'} too few to judge by: replay at least ${minStories}.` }
+  }
+  const passes = candidate.passed - current.passed
+  const cheaper = candidate.costUsd <= current.costUsd
+  const fewer = candidate.fixRounds <= current.fixRounds
+  if (passes >= 0 && cheaper && fewer) return { better: true, text: passes > 0 || candidate.costUsd < current.costUsd || candidate.fixRounds < current.fixRounds ? 'Better or as good on all three. Ready to adopt.' : 'The same on all three.' }
+  const worse = [passes < 0 && `passes ${-passes} fewer`, !cheaper && 'costs more', !fewer && 'needs more fix rounds'].filter(Boolean)
+  return { better: false, text: `Not better: it ${worse.join(', ')}.` }
+}
+
+/**
+ * Builds past stories again with a candidate model or extra instructions, each from the
+ * commit its merged pull request was built on, and scores it against the run that built it.
+ * Nothing reaches GitHub, the queue, the repo's memory or its proposals; only the usage is real.
+ */
+export async function replayRepo(dir, { id, issues, model = '', instructions = '' }) {
+  standalone = true
+  await openRepo(dir)
+  if (!/^[\w-]{1,80}$/.test(id)) throw new Error('A replay id is letters, digits and dashes.')
+  const file = evalFile(id)
+  mkdirSync(path.dirname(file), { recursive: true })
+  repo.paths = { ...repo.paths, log: path.join(path.dirname(file), `${id}.log`) }
+  // The UI writes the request first, so long instructions never pass through a command line.
+  const asked = readJson(file, null)
+  model ||= asked?.model || ''
+  instructions ||= asked?.instructions || ''
+  replaying = { id, model, instructions }
+  const result = { id, at: new Date().toISOString(), ...asked, model, instructions, stories: [] }
+  const save = (patch) => writeJson(file, Object.assign(result, patch, { updatedAt: new Date().toISOString() }))
+  process.on('exit', () => {
+    killChildren()
+    killBoxes()
+    if (result.status === 'running') save({ status: 'stopped', pid: null })
+  })
+  process.on('SIGINT', () => process.exit(130))
+  process.on('SIGTERM', () => process.exit(143))
+  save({ status: 'running', pid: process.pid })
+  log(`replay ${id}: ${issues.map((n) => `#${n}`).join(', ')} with ${model || 'the current model'}${instructions ? ' and extra instructions' : ''}`)
+
+  for (const number of issues) {
+    const row = { number, title: '', original: originalRun(number), replay: null, note: '' }
+    result.stories.push(row)
+    save({})
+    let ctx
+    try {
+      const issue = issueByNumber(number)
+      row.title = issue.title
+      const from = baseOfStory(number)
+      if (!from) {
+        row.note = 'Its pull request was not merged, so there is no starting point to replay from.'
+        continue
+      }
+      if (!row.original) row.note = 'No record of the original run is left to compare with.'
+      const batch = { stamp: `replay-${id}`, base: from.base, feature: null, lock: mutex(), baseline: {}, shared: null, size: 1 }
+      ctx = newWork(batch, issue, { key: `#${number}`, branch: `agent-replay/${id}-${number}`, worktree: path.join(repo.worktreeRoot, `replay-${number}`) })
+      ctx.runDir = path.join(path.dirname(file), id, String(number))
+      mkdirSync(ctx.runDir, { recursive: true })
+      ctx.model = model
+      batch.worktree = ctx.worktree
+      batch.branch = ctx.branch
+      await prepareWorktree(ctx, from.base)
+      await baseline(ctx)
+      const story = { issue, number, dependsOn: [], after: [], files: [], outcome: '', ctx }
+      const outcome = await runStory(story, batch)
+      const cost = ctx.stages.reduce((sum, s) => sum + s.costUsd, 0)
+      row.replay = {
+        passed: outcome === 'merged',
+        outcome,
+        costUsd: Number(cost.toFixed(4)),
+        fixRounds: ctx.stages.filter((s) => s.stage.includes('fix-')).length,
+        minutes: Math.round((Date.now() - ctx.started) / 60000),
+        why: outcome === 'merged' ? '' : firstLine(ctx.failure || '')
+      }
+      log(`replay #${number}: ${row.replay.passed ? 'passed' : outcome} for $${row.replay.costUsd.toFixed(2)}`)
+    } catch (error) {
+      row.note = firstLine(error.message)
+      log(`replay #${number}: could not run: ${row.note}`)
+      if (error instanceof Halt) halt ??= error
+    } finally {
+      if (ctx) {
+        await gitLock(() => {
+          removeWorktree(ctx.worktree)
+          run('git', ['branch', '-D', ctx.branch], { cwd: repo.dir })
+        })
+        if (repo.cfg.box) removeBox(ctx.worktree)
+      }
+      save({})
+    }
+    if (halt) break
+  }
+  const compared = result.stories.filter((r) => r.original && r.replay)
+  const current = scoreSide(compared.map((r) => ({ ...r.original, passed: true })))
+  const candidate = scoreSide(compared.map((r) => r.replay))
+  save({ status: halt ? 'stopped' : 'done', pid: null, current, candidate, verdict: verdict(current, candidate), stoppedBy: halt ? firstLine(halt.message) : '' })
+  log(`replay ${id}: ${result.verdict.text}`)
+}
+
 export async function scoutRepo(dir) {
   standalone = true
   const base = await openRepo(dir)
@@ -2513,6 +2846,7 @@ export async function scoutRepo(dir) {
   if (pidAlive(Number(record.pid)) && Number(record.pid) !== process.pid) throw new Error('The scout is already looking.')
   process.on('exit', () => {
     killChildren()
+    killBoxes()
     const now = readJson(scoutFile(), {})
     if (Number(now.pid) === process.pid) writeJson(scoutFile(), { ...now, pid: null })
   })
@@ -2525,6 +2859,7 @@ export async function scoutRepo(dir) {
 export async function runRepo(dir, { once = false, issue: single, dryRun = false } = {}) {
   const base = await openRepo(dir)
   const cfg = repo.cfg
+  boxSettings(cfg) // a mistake in `box` is said now, not in the middle of a story
   if (dryRun) {
     const queue = single ? [issueByNumber(single)] : readyIssues()
     console.log(`${repo.name}: ${cfg.found ? `${cfg.checks.length} checks configured` : 'no config file, so no checks'}`)
@@ -2607,6 +2942,7 @@ export async function runRepo(dir, { once = false, issue: single, dryRun = false
   }, 60_000)
   let blockedInARow = 0
   let waitingOn = ''
+  let planPaused = ''
   for (;;) {
     let queue = []
     let open
@@ -2631,6 +2967,20 @@ export async function runRepo(dir, { once = false, issue: single, dryRun = false
         log(`${stop} Stopping; ${queue.length} stories stay labelled ${LABEL.ready}.`)
         return
       }
+      const plan = planStop()
+      if (plan) {
+        if (planPaused !== plan.why.slice(0, 40)) log(`${plan.why} No new batch starts until it is under the line; ${queue.length} stories stay queued.`)
+        planPaused = plan.why.slice(0, 40)
+        setStatus({ state: 'paused', note: plan.why })
+        if (once) return
+        await sleep(settings().pollSeconds)
+        continue
+      }
+      if (planPaused) {
+        log('Plan usage is under the pause line again. Carrying on.')
+        planPaused = ''
+        setStatus({ state: 'idle', note: '' })
+      }
       // One batch, then look again: labels may have changed while it ran.
       let next = null
       try {
@@ -2643,7 +2993,7 @@ export async function runRepo(dir, { once = false, issue: single, dryRun = false
         // Nothing to build from the first entry; look again after the usual wait.
       } else if (result.halt) {
         log(firstLine(result.halt.message))
-        if (!result.halt.usageLimit || settings().useApiKey || once || !(await waitForUsageLimit())) {
+        if (!result.halt.usageLimit || settings().useApiKey || once || !(await waitForUsageLimit(result.halt.message))) {
           log(result.halt.usageLimit ? 'Stopping the runner. Start it again when the limit has reset.' : 'Stopping the runner.')
           return
         }
