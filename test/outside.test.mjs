@@ -167,3 +167,17 @@ test('a reply after a try that never answered adds to the first request', async 
   assert.match(more, /Webhook URL unset/)
   assert.match(more, /Now they say: and email\?/)
 })
+
+test('a try that ran out of budget is told to carry on, with anything you added', async () => {
+  const { carryOn } = await import('../src/look.mjs')
+  assert.match(carryOn('try again', 'signups fail'), /^You stopped at your budget before answering\. Carry on/)
+  assert.match(carryOn('check the email sender too', 'signups fail'), /They added: check the email sender too/)
+})
+
+test('on a plan the dollars are API prices and only a runaway guard; billed, the cap is real', async () => {
+  const { costText, lookCap, RUNAWAY_USD } = await import('../src/look.mjs')
+  assert.deepEqual(lookCap({ useApiKey: false, discord: { lookCapUsd: 1 } }), { usd: RUNAWAY_USD, billed: false })
+  assert.deepEqual(lookCap({ useApiKey: true, discord: { lookCapUsd: 2 } }), { usd: 2, billed: true })
+  assert.equal(costText(0.97, false), '≈$0.97 at API prices')
+  assert.equal(costText(0.97, true), '$0.97')
+})

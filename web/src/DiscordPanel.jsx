@@ -140,7 +140,7 @@ export default function DiscordPanel({ state, fail, toast }) {
             <Field label="Model for look-into" hint="Sonnet answers most questions well within $1.">
               <ModelSelect id="discord-look-model" value={form.lookModel} onChange={(v) => set('lookModel', v)} />
             </Field>
-            <Field label="Cap per look-into ($)" hint="For each question you send it.">
+            <Field label="Cap per look-into ($)" hint={state.settings.useApiKey ? 'For each question, billed to the API key.' : 'Only when billing an API key. On your plan, plan usage is the limit.'}>
               <input id="discord-look-cap" className={inputClass} type="number" min="0.1" max="20" step="0.1" value={form.lookCapUsd} onChange={(e) => set('lookCapUsd', e.target.value)} />
             </Field>
           </div>

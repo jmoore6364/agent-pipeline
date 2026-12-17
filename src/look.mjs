@@ -80,8 +80,28 @@ ${ask}
 
 Most questions are about the app itself: how it behaves, why something fails for its users. For those, read the code in the working folder and its git history (git log, git show, git diff, git blame), and follow the flow end to end. The agent pipeline's own records (${dir}: runner.log, run folders, check output) matter only when the question is about the pipeline: stories, runs, checks, the runner.
 
-Find the real cause or answer, with evidence a person can check: file:line, commits. Read before you conclude. If you cannot be sure, say what you would check next and set sure to false. Then write the story that would fix or deliver it, with acceptance criteria that can be tested.`
+Work efficiently: search (Grep, Glob) for the names involved before opening files, and read the parts you need rather than whole large files. Find the real cause or answer, with evidence a person can check: file:line, commits. Read before you conclude. If you cannot be sure, say what you would check next and set sure to false. Then write the story that would fix or deliver it, with acceptance criteria that can be tested.`
 }
+
+/** What a resumed try is told: answer from what it has, reading only what it still needs. */
+export function carryOn(reply, first) {
+  const r = reply.trim()
+  const extra = r && r !== first.trim() && !/^(try again|again|retry|go on|continue|carry on)[.!]*$/i.test(r) ? ` They added: ${r}` : ''
+  return `You stopped at your budget before answering.${extra} Carry on from what you have already read: read only what you still need to be sure, then give your answer. If you still cannot be sure, answer with your best explanation and set sure to false.`
+}
+
+/**
+ * What limits a look. Billed to an API key, the dollars are real: the cap you set.
+ * On a subscription they are only API prices; plan usage is the real limit (looks
+ * stop past the crew's line), and a high guard only stops a runaway.
+ */
+export const RUNAWAY_USD = 10
+export function lookCap(s = settings()) {
+  return s.useApiKey ? { usd: Number(s.discord?.lookCapUsd) || 1, billed: true } : { usd: RUNAWAY_USD, billed: false }
+}
+
+/** A cost as the person should read it: dollars when billed, API prices otherwise. */
+export const costText = (usd, billed = lookCap().billed) => (billed ? `$${usd.toFixed(2)}` : `≈$${usd.toFixed(2)} at API prices`)
 
 let queue = Promise.resolve()
 let running = null
@@ -101,7 +121,7 @@ async function round(id, question) {
   if (!repo) throw new Error(`${look.repo || 'No repo'} is not one the pipeline looks after.`)
   const stop = planStop(Date.now(), settings().crewPauseAt)
   if (stop) throw new Error(`Plan usage is past the crew's line (${stop.why}). It can look after ${new Date(stop.until).toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' })}.`)
-  const cap = Number(settings().discord?.lookCapUsd) || 1
+  const { usd: cap, billed } = lookCap()
   running = id
   update(id, { status: 'running' })
   let release = null
@@ -115,7 +135,10 @@ async function round(id, question) {
       // Its own model: the CLI's default may be one whose first step alone costs more than the cap.
       '--model', settings().discord?.lookModel || 'claude-sonnet-5-5'
     ]
-    const result = await runAsync('claude', args, { cwd: repo.path, input: prompt(look, question, repo), baseEnv: agentEnv(), timeoutMs: 20 * 60_000 })
+    // A try that ran out of budget carries on in the same session, with what it already read.
+    if (look.resume) args.push('--resume', look.resume)
+    const input = look.resume ? carryOn(question, look.question) : prompt(look, question, repo)
+    const result = await runAsync('claude', args, { cwd: repo.path, input, baseEnv: agentEnv(), timeoutMs: 20 * 60_000 })
     let out
     try {
       out = JSON.parse(result.stdout)
@@ -125,12 +148,14 @@ async function round(id, question) {
     const cost = out.total_cost_usd || 0
     record(cost)
     if (out.is_error || !out.structured_output) {
-      update(id, { status: 'failed' })
-      throw new Error(/budget/i.test(String(out.subtype)) ? `It used its $${cap} cap before it finished. Reply to dig further, or raise the cap in Limits.` : `It failed: ${String(out.result || out.subtype).slice(0, 200)}`)
+      const budget = /budget/i.test(String(out.subtype))
+      update(id, { status: 'failed', resume: budget && out.session_id ? out.session_id : null })
+      const more = 'Reply here and it carries on from where it stopped, with what it has already read.'
+      throw new Error(budget ? (billed ? `It used its $${cap} cap before it finished. ${more}` : `It reached the $${cap} runaway guard (API prices; your plan is not charged by the dollar). ${more}`) : `It failed: ${String(out.result || out.subtype).slice(0, 200)}`)
     }
     const a = out.structured_output
     addEvidence(repo.name, 'discord', 'looked into', `${question.slice(0, 200)} → ${a.title}`, { costUsd: cost })
-    return update(id, (l) => ({ status: 'done', rounds: [...l.rounds, { q: question, a, costUsd: cost, at: new Date().toISOString() }] }))
+    return update(id, (l) => ({ status: 'done', resume: null, rounds: [...l.rounds, { q: question, a, costUsd: cost, at: new Date().toISOString() }] }))
   } finally {
     release?.()
     running = null
@@ -144,7 +169,7 @@ export function answerMessage(look) {
   return {
     kind: 'look',
     title: `${r.a.sure === false ? 'Not sure yet: ' : ''}${r.a.title}`,
-    text: `${r.a.findings}${r.a.evidence?.length ? `\n\n${r.a.evidence.map((e) => `\`${e}\``).join(' · ')}` : ''}\n\n$${r.costUsd.toFixed(2)}${look.rounds.length > 1 ? ` ($${total.toFixed(2)} in all)` : ''} · reply here to dig further`,
+    text: `${r.a.findings}${r.a.evidence?.length ? `\n\n${r.a.evidence.map((e) => `\`${e}\``).join(' · ')}` : ''}\n\n${costText(r.costUsd)}${look.rounds.length > 1 ? ` (${costText(total)} in all)` : ''} · reply here to dig further`,
     repo: look.repo,
     buttons: look.chat
       ? []
