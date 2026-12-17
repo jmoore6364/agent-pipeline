@@ -167,3 +167,9 @@ test('a reply after a try that never answered adds to the first request', async 
   assert.match(more, /Webhook URL unset/)
   assert.match(more, /Now they say: and email\?/)
 })
+
+test('a try that ran out of budget is told to carry on, with anything you added', async () => {
+  const { carryOn } = await import('../src/look.mjs')
+  assert.match(carryOn('try again', 'signups fail'), /^You stopped at your budget before answering\. Carry on/)
+  assert.match(carryOn('check the email sender too', 'signups fail'), /They added: check the email sender too/)
+})
