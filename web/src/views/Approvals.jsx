@@ -80,8 +80,23 @@ function Change({ change, repo, fail, toast }) {
           </ul>
         </div>
       )}
-      {change.level === 'low' && <p className="m-0 text-sm text-dim">Only docs, comments or new tests. With autoMerge: 'low' in the repo's config it would merge by itself.</p>}
+      {change.level === 'low' && <p className="m-0 text-sm text-dim">Only docs, comments or new tests.{repo.autoMergeRule ? '' : " With autoMerge: 'low' in the repo's config it would merge by itself."}</p>}
       {change.level === 'normal' && <p className="m-0 text-sm text-dim">An ordinary code change. Nothing protected was touched.</p>}
+      {change.autoMerge && (
+        <div className="flex flex-wrap items-center gap-3 rounded border border-mint/60 px-3 py-2">
+          <span className="flex-1 basis-60 text-sm">
+            {change.autoMerge.at > Date.now()
+              ? `Merges itself at ${new Date(change.autoMerge.at).toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' })}: checks passed, review approved, within the repo's rule.`
+              : 'Merging now.'}
+          </span>
+          <Button shape="left" onClick={() => post('automerge', { repo: repo.name, number: change.number, action: 'hold' }).then(() => toast({ tone: 'amber', title: `Held #${change.number}`, text: 'It waits for you.' })).catch(fail)}>
+            Hold
+          </Button>
+          <Button tone="mint" shape="right" onClick={() => post('automerge', { repo: repo.name, number: change.number, action: 'now' }).catch(fail)}>
+            Merge now
+          </Button>
+        </div>
+      )}
 
       {change.stories.length > 0 && (
         <ul className="m-0 flex list-none flex-col gap-1 p-0 text-sm">

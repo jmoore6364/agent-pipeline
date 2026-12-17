@@ -266,6 +266,13 @@ function Editor({ crew, state, agent, onSaved, onDeleted, fail, toast }) {
             <input id="crew-enabled" type="checkbox" className="h-5 w-5 accent-[#ffb454]" checked={form.enabled} onChange={(e) => set('enabled', e.target.checked)} />
             Wakes by itself on its triggers
           </label>
+          <Field label="On Discord" hint={form.discord === 'direct' ? 'Its notes for you are sent at once, in its own name.' : form.discord === 'off' ? 'Its notes stay on the board.' : 'Its notes for you follow the event settings in Limits.'}>
+            <select id="crew-discord" className={inputClass} value={form.discord || 'via-messenger'} onChange={(e) => set('discord', e.target.value)}>
+              <option value="via-messenger">Via the messenger</option>
+              <option value="direct">Messages you directly</option>
+              <option value="off">Off</option>
+            </select>
+          </Field>
         </div>
       )}
       <div className="flex flex-wrap gap-1">

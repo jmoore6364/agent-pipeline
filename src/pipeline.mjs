@@ -1905,6 +1905,9 @@ async function runBatch(issues, base, feature = null) {
     log(`auto-merge: ${firstLine(said)}`)
     if (/merged it automatically/.test(said)) announce('pr-merged', { pr })
     run('gh', ['pr', 'comment', pr, '--body-file', '-'], { cwd: repo.dir, input: said })
+  } else if (pr && typeof repo.cfg.autoMerge === 'object' && allIn && batch.risk?.level !== 'held') {
+    // The newer rule is applied by the UI, with a warning and a Hold first.
+    log(`auto-merge: ${pr} is left to the repo's rule: it merges itself after the warning period if its checks pass and nobody holds it`)
   } else if (pr && repo.cfg.autoMerge && allIn) {
     const said = `The agent pipeline did not merge this automatically. ${riskLine(batch.risk)}${batch.risk.level === 'held' ? ' Approve it on the Approvals screen, or send it back.' : ''}`
     log(`auto-merge: not merging ${pr}: ${riskLine(batch.risk)}`)

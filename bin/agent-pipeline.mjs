@@ -23,6 +23,7 @@ const HELP = `agent-pipeline: label a GitHub story and agents take it from issue
                                                 the crew agents that look after the repos
   agent-pipeline plan [connect [--replace] | disconnect]
                                                 plan usage: the gauge, and Claude Code's status line that feeds it
+  agent-pipeline discord [off]                  the Discord bot: whether it is set up; off deletes its token
   agent-pipeline skill --id <skill> [--repo <dir>] [--input <text>]
                                                 run a skill now (ids: shared:<name> or owner/repo:<name>)
   agent-pipeline preview [--repo <dir>] [--pr <n> | --chat <n>]
@@ -122,6 +123,20 @@ try {
         const x = u[w]
         if (x) console.log(`${name}: ${x.measured ?? '-'}% measured, about ${x.estimate}% now${x.resetsAt ? `, resets ${new Date(x.resetsAt).toLocaleString()}` : ''}${x.pauseBy ? `, reaches ${u.pauseAt}% around ${new Date(x.pauseBy).toLocaleTimeString()}` : ''}`)
       }
+    }
+    process.exit(0)
+  } else if (command === 'discord') {
+    const { discordToken, forgetToken } = await import('../src/discord.mjs')
+    const { discordSettings } = await import('../src/notify.mjs')
+    const { saveSettings } = await import('../src/core.mjs')
+    if (process.argv[3] === 'off') {
+      forgetToken()
+      saveSettings({ discord: { ...discordSettings(), enabled: false, userId: '', channelId: '', guildId: '' } })
+      console.log('Discord is off and its token is deleted. A running UI drops the connection when it restarts.')
+    } else {
+      const d = discordSettings()
+      console.log(`Token: ${discordToken() ? 'saved' : 'none'} · channel: ${d.channelId ? 'paired' : 'not paired'} · messages: ${d.enabled ? 'on' : 'off'}`)
+      console.log('Set it up in the UI: Limits, Discord.')
     }
     process.exit(0)
   } else if (command === 'scout') {

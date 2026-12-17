@@ -1,6 +1,7 @@
 import { useState } from 'react'
 import { post } from '../api.js'
 import { modelName } from '../lib.js'
+import DiscordPanel from '../DiscordPanel.jsx'
 import PlanGauge from '../PlanGauge.jsx'
 import { Button, Field, ModelSelect, Panel, inputClass } from '../ui.jsx'
 
@@ -40,6 +41,7 @@ export default function Limits({ state, fail, toast }) {
   }
 
   return (
+    <>
     <form onSubmit={save} className="flex flex-col gap-5">
       <Panel title="Limits" aside="shared by every repo">
         <div className="grid grid-cols-[repeat(auto-fit,minmax(240px,1fr))] gap-4">
@@ -92,5 +94,7 @@ export default function Limits({ state, fail, toast }) {
         {saving ? 'Saving…' : 'Save limits'}
       </Button>
     </form>
+    <DiscordPanel state={state} fail={fail} toast={toast} />
+    </>
   )
 }

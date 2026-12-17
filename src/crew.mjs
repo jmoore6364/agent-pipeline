@@ -49,6 +49,8 @@ export const TRUST_INFO = {
   act: 'Allowed actions happen at once; ask-first ones wait for you.',
   own: 'As act. Kept for pull requests, which crew agents cannot open yet.'
 }
+/** How an agent reaches you on Discord: not at all, through the messenger's settings, or at once in its own name. */
+export const DISCORD = ['off', 'via-messenger', 'direct']
 export const MODELS = ['claude-haiku-5-5', 'claude-sonnet-5-5', 'claude-opus-5-5', 'claude-fable-5-2']
 const NOTE_KINDS = ['finding', 'blocker', 'question', 'hand-off', 'brief', 'answer']
 export const NOTES_PER_DAY = 12
@@ -168,6 +170,7 @@ export function parseAgent(text, id) {
     perms: p,
     share: Number(String(meta['usage-share'] || '').replace('%', '')),
     trust: meta.trust,
+    discord: meta.discord,
     enabled: meta.enabled !== 'false',
     body: m[2].trim()
   })
@@ -186,6 +189,7 @@ export function formatAgent(a) {
     `never: [${by('never').join(', ')}]`,
     `usage-share: ${a.share}%`,
     `trust: ${a.trust}`,
+    `discord: ${a.discord}`,
     `enabled: ${a.enabled}`,
     '---',
     '',
@@ -217,6 +221,7 @@ export function cleanAgent(a) {
     perms: p,
     share: Number.isFinite(share) ? Math.max(1, Math.min(50, share)) : 2,
     trust: TRUST.includes(a.trust) ? a.trust : 'watch',
+    discord: DISCORD.includes(a.discord) ? a.discord : 'via-messenger',
     enabled: a.enabled !== false,
     body: body.slice(0, 8000)
   }
@@ -262,6 +267,19 @@ export function seedCrew() {
 }
 
 // ---------------------------------------------------------------- the board
+
+// The server listens here, to pass notes and asks on to Discord.
+const listeners = []
+export const onCrewEvent = (fn) => listeners.push(fn)
+const emit = (type, data) => {
+  for (const fn of listeners) {
+    try {
+      fn(type, data)
+    } catch (error) {
+      console.error(`Crew listener: ${error.message}`)
+    }
+  }
+}
 
 const newId = () => randomBytes(5).toString('hex')
 
@@ -312,6 +330,7 @@ export function postNote({ from, to = 'you', kind = 'finding', repo = '', says, 
   }
   notes.push(note)
   saveBoard(notes)
+  emit('note', note)
   return note
 }
 
@@ -691,8 +710,10 @@ export async function carryOut(agent, actions, askers = [], hooks = {}) {
         results.push({ outcome: 'noted', text })
       } else if (level === 'ask') {
         const all = pending()
-        all.push({ id: newId(), at: new Date().toISOString(), status: 'waiting', action: a, text })
+        const p = { id: newId(), at: new Date().toISOString(), status: 'waiting', action: a, text }
+        all.push(p)
         savePending(all)
+        emit('pending', p)
         track(agent.id, 'suggested')
         results.push({ outcome: 'waiting for you', text })
       } else {
