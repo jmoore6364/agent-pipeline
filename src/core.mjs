@@ -2,7 +2,7 @@
 // repos, and helpers for running commands and talking to GitHub.
 
 import { spawn, spawnSync } from 'node:child_process'
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { appendFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { pathToFileURL } from 'node:url'
@@ -164,7 +164,10 @@ export const DEFAULT_SETTINGS = {
   model: '', // empty: the CLI's default
   planModel: '', // for the planning stages; empty: same as `model`
   reviewModel: '', // for the review stage; empty: same as `model`
-  useApiKey: false // false: agents run on the Claude subscription login
+  useApiKey: false, // false: agents run on the Claude subscription login
+  planPauseAt: 85, // on a subscription: no new batch starts once either plan window is estimated this full; 0: off
+  crewPauseAt: 70, // crew agents stop waking at this much, so story work gets what is left
+  crewEnabled: false // the crew wakes by itself only when this is on; Run now works either way
 }
 
 const SETTINGS_FILE = path.join(HOME, 'settings.json')
@@ -176,10 +179,11 @@ export function settings() {
 
 export function saveSettings(patch) {
   const next = settings()
-  for (const key of ['stageBudgetUsd', 'storyBudgetUsd', 'dailyBudgetUsd', 'maxStoriesPerDay', 'pollSeconds', 'scoutEveryHours', 'scoutBudgetUsd', 'skillDailyUsd']) {
+  for (const key of ['stageBudgetUsd', 'storyBudgetUsd', 'dailyBudgetUsd', 'maxStoriesPerDay', 'pollSeconds', 'scoutEveryHours', 'scoutBudgetUsd', 'skillDailyUsd', 'planPauseAt', 'crewPauseAt']) {
     if (patch[key] === undefined) continue
     const value = Number(patch[key])
     if (!Number.isFinite(value) || value < 0) throw new Error(`${key} must be a number, 0 or more.`)
+    if (/PauseAt$/.test(key) && value > 100) throw new Error(`${key} is a percentage: 0 to 100.`)
     next[key] = value
   }
   if (patch.maxAgents !== undefined) {
@@ -191,6 +195,7 @@ export function saveSettings(patch) {
     if (patch[key] !== undefined) next[key] = String(patch[key]).trim()
   }
   if (patch.useApiKey !== undefined) next.useApiKey = Boolean(patch.useApiKey)
+  if (patch.crewEnabled !== undefined) next.crewEnabled = Boolean(patch.crewEnabled)
   writeJson(SETTINGS_FILE, next)
   return next
 }
@@ -223,6 +228,14 @@ export function record(costUsd, stories = 0) {
   const day = all[today()] || { costUsd: 0, stories: 0 }
   all[today()] = { costUsd: Number((day.costUsd + costUsd).toFixed(4)), stories: day.stories + stories }
   writeJson(LEDGER_FILE, all)
+  // With the time, for the plan-usage estimate (plan-usage.mjs).
+  if (costUsd > 0) {
+    try {
+      appendFileSync(path.join(HOME, 'spend.jsonl'), JSON.stringify({ at: Date.now(), usd: Number(costUsd.toFixed(4)) }) + '\n')
+    } catch {
+      // never stops the work it measures
+    }
+  }
 }
 
 /**

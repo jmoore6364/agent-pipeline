@@ -4,6 +4,7 @@ import { Bar, BarChart, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recha
 import { post } from '../api.js'
 import { PHASES, attention, minutesSince, modelName, notable, openChat, parseLog, phaseOf, shortDay } from '../lib.js'
 import { Button, ConfirmButton, Dot, Empty, ModelSelect, Panel, Stat, inputClass, usd } from '../ui.jsx'
+import PlanGauge from '../PlanGauge.jsx'
 import Dependabot from './Dependabot.jsx'
 import Environment from './Environment.jsx'
 import Release from './Release.jsx'
@@ -206,6 +207,31 @@ function Alerts({ alerts, state, repo, fail, toast }) {
   )
 }
 
+/** Notes the crew left for you: the morning brief, blockers, questions. */
+function CrewNotes({ state, fail }) {
+  const notes = (state.crew?.board || []).filter((n) => n.status === 'open' && n.to === 'you').slice(-4).reverse()
+  if (!notes.length) return null
+  const name = (id) => state.crew.agents.find((a) => a.id === id)?.name || id
+  return (
+    <Panel title="From the crew" aside={<a href="#crew" className="text-cyan">board</a>}>
+      <ul className="m-0 flex list-none flex-col p-0">
+        {notes.map((n) => (
+          <li key={n.id} className="flex flex-wrap items-start gap-x-3 gap-y-1 border-t border-line py-2.5 first:border-t-0">
+            <b className="w-28 shrink-0 text-sm">{name(n.from)}</b>
+            <span className="min-w-0 flex-1 basis-80 text-[15px] whitespace-pre-wrap">
+              {n.repo && <span className="font-mono text-xs text-dim">{n.repo} · </span>}
+              {n.says}
+            </span>
+            <button type="button" className="min-h-9 text-sm text-dim hover:text-text" onClick={() => post('crew', { action: 'close', id: n.id }).catch(fail)}>
+              Done
+            </button>
+          </li>
+        ))}
+      </ul>
+    </Panel>
+  )
+}
+
 export default function Bridge({ state, repo, fail, toast }) {
   const [recallQuery, setRecallQuery] = useState('')
   const recallId = useId()
@@ -245,6 +271,14 @@ export default function Bridge({ state, repo, fail, toast }) {
         <Stat label="In queue" value={repo.issuesLoaded ? queued.length : "…"} note={!repo.issuesLoaded ? "Reading GitHub" : queued.length ? queued.slice(0, 4).map((i) => `#${i.number}`).join(', ') + (queued.length > 4 ? '…' : '') : 'Nothing waiting'} tone="violet" />
         <Stat label="Blocked" value={repo.issuesLoaded ? blocked.length : "…"} note={!repo.issuesLoaded ? "Reading GitHub" : blocked.length ? blocked.slice(0, 4).map((i) => `#${i.number}`).join(', ') : 'None'} tone="mint" />
       </section>
+
+      {!state.settings.useApiKey && (
+        <Panel title="Plan usage" aside={state.plan?.tap === 'on' ? 'from Claude Code' : 'not connected: see Limits'}>
+          <PlanGauge state={state} fail={fail} toast={toast} compact />
+        </Panel>
+      )}
+
+      <CrewNotes state={state} fail={fail} />
 
       {(repo.apps?.length > 0 || state.previews?.some((p) => p.repo === repo.name)) && <AppsPanel state={state} repo={repo} fail={fail} toast={toast} />}
 

@@ -2,6 +2,7 @@ import { AnimatePresence, motion } from 'motion/react'
 import { useEffect, useState } from 'react'
 import { get, post } from '../api.js'
 import { Button, ConfirmButton, Empty, Field, Panel, Pill, Stat, inputClass, usd } from '../ui.jsx'
+import { CrewPending } from './Crew.jsx'
 
 const LEVEL = {
   held: { tone: 'coral', name: 'Held for you' },
@@ -175,7 +176,7 @@ function EvidenceLog({ repo, fail }) {
 
 export default function Approvals({ state, repo, fail, toast }) {
   const [tab, setTab] = useState('approvals')
-  if (!repo) return <Empty>Add a repository first.</Empty>
+  if (!repo) return state.crew?.pending?.length ? <CrewPending crew={state.crew} fail={fail} toast={toast} /> : <Empty>Add a repository first.</Empty>
   const changes = repo.approvals || []
   const held = changes.filter((c) => c.level === 'held')
   const today = new Date().toISOString().slice(0, 10)
@@ -210,6 +211,8 @@ export default function Approvals({ state, repo, fail, toast }) {
           </button>
         ))}
       </div>
+
+      {tab === 'approvals' && <CrewPending crew={state.crew} fail={fail} toast={toast} />}
 
       {tab === 'approvals' ? (
         <Panel title="Changes waiting for you" aside="held ones first, with the reason">

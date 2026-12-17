@@ -6,6 +6,7 @@ import { Button, ConfirmButton, Dot, Pill } from './ui.jsx'
 import Agents from './views/Agents.jsx'
 import Approvals from './views/Approvals.jsx'
 import Bridge from './views/Bridge.jsx'
+import Crew from './views/Crew.jsx'
 import Evals from './views/Evals.jsx'
 import Limits from './views/Limits.jsx'
 import Memory from './views/Memory.jsx'
@@ -20,6 +21,7 @@ const VIEWS = [
   { id: 'queue', name: 'Queue', view: Queue },
   { id: 'approvals', name: 'Approvals', view: Approvals },
   { id: 'agents', name: 'Agents', view: Agents },
+  { id: 'crew', name: 'Crew', view: Crew },
   { id: 'skills', name: 'Skills', view: Skills },
   { id: 'memory', name: 'Memory', view: Memory },
   { id: 'proposals', name: 'Proposals', view: Proposals },
@@ -422,7 +424,9 @@ export default function App() {
               }`}
             >
               {String(i + 1).padStart(2, '0')} · {v.name}
-              {v.id === 'approvals' && repo?.approvals?.length ? ` · ${repo.approvals.length}` : ''}
+              {v.id === 'approvals' && (repo?.approvals?.length || 0) + (state?.crew?.pending?.length || 0)
+                ? ` · ${(repo?.approvals?.length || 0) + (state?.crew?.pending?.length || 0)}`
+                : ''}
             </a>
           ))}
         </div>

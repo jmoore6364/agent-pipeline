@@ -300,6 +300,58 @@ Amounts are the CLI's estimate of usage at API prices. By default the agents run
 
 Each repo has its own runner, so repos are worked on side by side. A batch, and so a pull request, never spans two repos.
 
+## Plan usage
+
+On a Pro or Max plan, agents share the plan's 5-hour window and weekly limit with
+you. Claude Code reports how much of each is used only to its status line, so the
+pipeline reads it there:
+
+    agent-pipeline plan connect      # sets Claude Code's status line to a small script that saves each reading
+    agent-pipeline plan              # the latest reading and the estimate since
+    agent-pipeline plan disconnect
+
+A reading is taken whenever you use Claude Code yourself. Between readings the
+pipeline estimates from what its agents spend, at a rate it learns from the
+readings. New batches pause at `planPauseAt` (85% by default) until the window
+resets, and the crew stops waking at `crewPauseAt` (70%). When an agent hits a
+usage limit anyway, the runner waits until the reset time the limit names.
+Connecting replaces a status line you already have only if you pass `--replace`.
+
+## The crew
+
+Crew agents look after the repos rather than build stories. Each is a Markdown
+file in `~/.agent-pipeline/crew/`: its settings at the top and its responsibility
+below. The Crew screen edits them, and you can make new ones from a template.
+
+| Agent | Looks after |
+| --- | --- |
+| Steward | stopped runners, stories left marked running, flaky checks |
+| Base keeper | a base branch that fails setup or checks |
+| Setup doctor | a repo's pipeline settings |
+| Triage | one ranked view of the proposals across repos |
+| Crew lead | the morning brief |
+
+An agent only reads, then answers with the actions it wants. Each action is
+checked against the agent's file: **Allowed** happens, **Ask me** waits in
+Approvals, **Never** is refused. Trust caps that further: a new agent starts at
+**Watch**, where anything but a note is written as "would have", then **Suggest**
+(everything waits for you), **Act, then tell**, and **Own it**. Settings changes
+always wait for you, and nothing in the crew can merge.
+
+Agents talk to each other only through notes on the crew board: findings,
+blockers, questions and hand-offs. An agent woken by another's note gets the
+narrower of their two permissions. Notes for you show on the Bridge. Each agent
+is capped at 12 notes a day, and a thread closes after 3 replies.
+
+The crew is off until you switch it on. When it is on, the UI looks once a minute
+and wakes at most one agent, on its triggers: a runner stopping, a base branch
+failing, new proposals, a note addressed to it, or a schedule. **Dry run** asks an
+agent what it would do and carries out nothing.
+
+    agent-pipeline crew                      # the roster
+    agent-pipeline crew run steward --dry-run
+    agent-pipeline crew board
+
 ## What agents can and cannot do
 
 Every stage runs with an allow list, and anything off the list is denied. The planner and reviewer can only read. The implementer can edit files in its worktree and run the commands in `agentCommands`. No agent is given permission to commit, push, install packages, or open or merge a pull request; the runner does that, after the checks and the review pass. The config is read from your main checkout, so an agent cannot turn `autoMerge` on.

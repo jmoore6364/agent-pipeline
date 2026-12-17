@@ -20,6 +20,8 @@ import { cancelJob, jobLog, logTail, promote, reconcileJobs, releaseOverview, re
 import { closePull, dependabotOverview, storyFor } from './dependabot.mjs'
 import { deleteSession, getSession, listMessages, listSessions } from './db.mjs'
 import { approvalsFor, evidenceState, noteEvidence } from './approvals.mjs'
+import { clearStaleRun, closeNote, crewSummary, crewTick, decidePending, deleteAgent, getAgent, postNote, runAgent, saveAgent, seedCrew } from './crew.mjs'
+import { installTap, planUsage, removeTap, tapState } from './plan-usage.mjs'
 import { deleteMemory, memories, proposalBody, proposals, saveMemory, updateProposal } from './knowledge.mjs'
 import {
   ADD_ON_STAGES, DEFAULT_SKILL_SETTINGS, EVENTS, LABEL_PREFIX, NAME, OUTPUTS, appliesTo, clearPending, cleanSettings, deleteDraft,
@@ -881,6 +883,8 @@ function state() {
     settings: settings(),
     today: spentToday(),
     ledger: readJson(path.join(HOME, 'ledger.json'), {}),
+    plan: { ...planUsage(), tap: tapState() },
+    crew: crewSummary(),
     modes: MODES,
     repos: repos().map((repo) => {
       const paths = repoPaths(repo.name)
@@ -917,6 +921,41 @@ function state() {
         })()
       }
     })
+  }
+}
+
+// ---------------------------------------------------------------- crew
+
+// What crew agents may ask the server to do for them, once their permissions allow it.
+const crewHooks = {
+  startRunner: (name) => startRunner(findRepo(name)),
+  stopRunner: (name) => stopRunner(findRepo(name))
+}
+
+async function crewAction(body) {
+  switch (body.action) {
+    case 'save':
+      return saveAgent(body.agent || {}, { isNew: Boolean(body.isNew) })
+    case 'delete':
+      if (!getAgent(body.id)) throw new Error('No such agent.')
+      deleteAgent(body.id)
+      return { ok: true }
+    case 'run':
+      // Answers at once; the run shows up in the state when it is done.
+      runAgent(body.id, { dryRun: Boolean(body.dryRun), reason: body.dryRun ? 'a dry run you started' : 'you asked it to run', hooks: crewHooks }).catch((error) =>
+        console.error(`Crew ${body.id}: ${error.message}`)
+      )
+      return { started: true }
+    case 'switch':
+      return saveSettings({ crewEnabled: Boolean(body.on) })
+    case 'note':
+      return postNote({ from: 'you', to: body.to || 'crew-lead', kind: body.re ? 'answer' : 'question', says: body.says, re: body.re || null })
+    case 'close':
+      return closeNote(body.id)
+    case 'decide':
+      return decidePending(body.id, Boolean(body.approve), crewHooks)
+    default:
+      throw new Error('Unknown action.')
   }
 }
 
@@ -1210,6 +1249,13 @@ async function api(req, url) {
     }
     case 'POST /api/settings':
       return saveSettings(body)
+    case 'POST /api/plan':
+      // Points Claude Code's status line at the tap that saves plan usage, or takes it away.
+      if (body.action === 'connect') return { tap: installTap({ replace: Boolean(body.replace) }) }
+      if (body.action === 'disconnect') return { tap: removeTap() }
+      throw new Error('Unknown action.')
+    case 'POST /api/crew':
+      return crewAction(body)
     case 'GET /api/chat/sessions':
       return (await listSessions()).map((session) => ({ ...session, running: isRunning(session.id), terminal: inTerminal(session.id) }))
     case 'GET /api/chat/messages': {
@@ -1333,6 +1379,10 @@ export function startServer({ port = 4317, open = true } = {}) {
   }
   setInterval(releases, 30_000).unref()
   setTimeout(releases, 3_000).unref()
+  // The crew: one look a minute; it wakes at most one agent, and only when switched on.
+  clearStaleRun(pidAlive)
+  seedCrew()
+  setInterval(() => crewTick(crewHooks).catch((error) => console.error(`Crew: ${error.message}`)), 60_000).unref()
   setTimeout(sweep, 20_000).unref()
   // A comment line now and then keeps an idle stream from being dropped.
   setInterval(() => streams.forEach((res) => res.write(': ping\n\n')), 25_000).unref()

@@ -51,6 +51,7 @@ import {
   settings, spentToday, storyCriteria, subStoryNumbers, tail, takeSlot, writeJson
 } from './core.mjs'
 import { addEvidence } from './evidence.mjs'
+import { parseResetTime, planStop } from './plan-usage.mjs'
 import { mayAutoMerge, riskLine, sortChange } from './risk.mjs'
 import { AGENT_ARGS, agentBoxEnv, boxSettings, boxed, killBoxes, makeBox, needDocker, removeBox, runInBox } from './box.mjs'
 
@@ -2610,8 +2611,14 @@ function takeLock() {
  * On a subscription the usage limit resets by itself, so the runner waits for
  * it instead of stopping. Returns false if the agents fail for another reason.
  */
-async function waitForUsageLimit() {
-  log(`Usage limit reached. Trying again every ${LIMIT_RETRY_MINUTES} minutes; queued stories stay queued.`)
+async function waitForUsageLimit(message = '') {
+  // The message usually says when: "resets 3:45pm". Then sleep until just after it.
+  let resetAt = parseResetTime(message)
+  log(
+    resetAt
+      ? `Usage limit reached. It resets ${new Date(resetAt).toLocaleString()}; waiting until then. Queued stories stay queued.`
+      : `Usage limit reached. Trying again every ${LIMIT_RETRY_MINUTES} minutes; queued stories stay queued.`
+  )
   // Limits are per model, so a change of model in the UI is worth trying at once.
   const models = () => {
     const s = settings()
@@ -2620,7 +2627,9 @@ async function waitForUsageLimit() {
   for (;;) {
     setStatus({ state: 'paused', note: 'Waiting for the Claude usage limit to reset, or for another model to be chosen' })
     const before = models()
-    for (let waited = 0; waited < LIMIT_RETRY_MINUTES * 60 && models() === before; waited += 10) await sleep(10)
+    const wait = resetAt ? Math.max(60, Math.ceil((resetAt - Date.now()) / 1000) + 60) : LIMIT_RETRY_MINUTES * 60
+    resetAt = null // past the reset, fall back to trying every few minutes
+    for (let waited = 0; waited < wait && models() === before; waited += 10) await sleep(10)
     if (models() !== before) log('The model was changed. Trying it now.')
     const model = repo.cfg.model || settings().model
     const probe = await runAsync('claude', ['-p', '--output-format', 'json', '--permission-mode', 'dontAsk', '--max-budget-usd', '1', ...(model ? ['--model', model] : [])], {
@@ -2933,6 +2942,7 @@ export async function runRepo(dir, { once = false, issue: single, dryRun = false
   }, 60_000)
   let blockedInARow = 0
   let waitingOn = ''
+  let planPaused = ''
   for (;;) {
     let queue = []
     let open
@@ -2957,6 +2967,20 @@ export async function runRepo(dir, { once = false, issue: single, dryRun = false
         log(`${stop} Stopping; ${queue.length} stories stay labelled ${LABEL.ready}.`)
         return
       }
+      const plan = planStop()
+      if (plan) {
+        if (planPaused !== plan.why.slice(0, 40)) log(`${plan.why} No new batch starts until it is under the line; ${queue.length} stories stay queued.`)
+        planPaused = plan.why.slice(0, 40)
+        setStatus({ state: 'paused', note: plan.why })
+        if (once) return
+        await sleep(settings().pollSeconds)
+        continue
+      }
+      if (planPaused) {
+        log('Plan usage is under the pause line again. Carrying on.')
+        planPaused = ''
+        setStatus({ state: 'idle', note: '' })
+      }
       // One batch, then look again: labels may have changed while it ran.
       let next = null
       try {
@@ -2969,7 +2993,7 @@ export async function runRepo(dir, { once = false, issue: single, dryRun = false
         // Nothing to build from the first entry; look again after the usual wait.
       } else if (result.halt) {
         log(firstLine(result.halt.message))
-        if (!result.halt.usageLimit || settings().useApiKey || once || !(await waitForUsageLimit())) {
+        if (!result.halt.usageLimit || settings().useApiKey || once || !(await waitForUsageLimit(result.halt.message))) {
           log(result.halt.usageLimit ? 'Stopping the runner. Start it again when the limit has reset.' : 'Stopping the runner.')
           return
         }
