@@ -33,6 +33,7 @@ export const DISCORD_DEFAULTS = {
   quiet: { from: '22:00', until: '07:00' },
   heldFromDiscord: true,
   lookCapUsd: 1,
+  lookModel: 'claude-sonnet-5-5',
   events: Object.fromEntries(Object.entries(EVENT_KINDS).map(([k, v]) => [k, v.mode])),
   // Filled in by pairing, never typed.
   userId: '',
@@ -64,6 +65,11 @@ export function cleanDiscord(patch, current = discordSettings()) {
     const n = Number(patch.lookCapUsd)
     if (!(n > 0 && n <= 20)) throw new Error('The cap per look-into must be between $0.01 and $20.')
     next.lookCapUsd = n
+  }
+  if (patch.lookModel !== undefined) {
+    const m = String(patch.lookModel).trim()
+    if (m && !/^[\w.:-]{2,80}$/.test(m)) throw new Error('That is not a model id.')
+    next.lookModel = m
   }
   if (patch.heldFromDiscord !== undefined) next.heldFromDiscord = Boolean(patch.heldFromDiscord)
   if (patch.quiet) {
