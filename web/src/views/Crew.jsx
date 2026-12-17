@@ -222,28 +222,34 @@ function Editor({ crew, state, agent, onSaved, onDeleted, fail, toast }) {
             {Object.entries(crew.actions).map(([k, label]) => (
               <tr key={k} className="border-b border-line">
                 <td className="py-1.5">
-                  <label htmlFor={`crew-p-${k}`}>{label}</label>
+                  {k === 'merge' ? label : <label htmlFor={`crew-p-${k}`}>{label}</label>}
                 </td>
                 <td className="w-40 py-1.5">
-                  <select
-                    id={`crew-p-${k}`}
-                    className={`${inputClass} w-full ${LEVEL_TONE[form.perms[k]]}`}
-                    value={form.perms[k]}
-                    disabled={k === 'merge'}
-                    onChange={(e) => set('perms', { ...form.perms, [k]: e.target.value })}
-                  >
-                    {['never', 'ask', 'allowed'].map((v) => (
-                      <option key={v} value={v}>
-                        {LEVEL_NAME[v]}
-                      </option>
-                    ))}
-                  </select>
+                  {k === 'merge' ? (
+                    // Not a choice: merging stays yours, for every agent.
+                    <span id={`crew-p-${k}`} className="flex min-h-11 items-center px-3 text-sm text-dim">
+                      Never · only you merge
+                    </span>
+                  ) : (
+                    <select
+                      id={`crew-p-${k}`}
+                      className={`${inputClass} w-full ${LEVEL_TONE[form.perms[k]]}`}
+                      value={form.perms[k]}
+                      onChange={(e) => set('perms', { ...form.perms, [k]: e.target.value })}
+                    >
+                      {['never', 'ask', 'allowed'].map((v) => (
+                        <option key={v} value={v}>
+                          {LEVEL_NAME[v]}
+                        </option>
+                      ))}
+                    </select>
+                  )}
                 </td>
               </tr>
             ))}
           </tbody>
         </table>
-        <p className="mt-2 mb-0 text-xs text-dim">Settings changes always wait for you, even when Allowed. Nothing in the crew can merge.</p>
+        <p className="mt-2 mb-0 text-xs text-dim">Settings changes always wait for you, even when Allowed. Merging is never an agent's: only you merge.</p>
       </fieldset>
       {!form.isNew && (
         <div className="grid grid-cols-[repeat(auto-fit,minmax(240px,1fr))] gap-4">
