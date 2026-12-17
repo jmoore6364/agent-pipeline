@@ -352,6 +352,71 @@ agent what it would do and carries out nothing.
     agent-pipeline crew run steward --dry-run
     agent-pipeline crew board
 
+## Auto-merge with a warning
+
+`autoMerge: 'low'` and `autoMerge: true` merge the moment checks pass, as above. The
+object form adds a warning period with a Hold:
+
+    autoMerge: { upTo: 'low', graceMinutes: 10, method: 'squash' }   // upTo: 'low' or 'ordinary'
+
+The UI applies it, once a minute, to the runner's pull requests. One merges itself only
+if all of these hold:
+
+- its checks pass on GitHub
+- every story passed review
+- its risk is within `upTo`
+- you have not held it
+- the base branch's setup passes
+- plan usage is under the pause line
+
+First it says "Merges itself at 11:40" on the Approvals screen, and on Discord, with
+**Hold** and **Merge now**. A new push restarts the wait. Held changes never merge
+themselves. The UI must be running for this form to merge anything.
+
+## Discord
+
+One bot, one private channel, one person. In Limits, Discord:
+
+1. Paste a bot token from the Discord Developer Portal. Switch on Message Content
+   Intent on the bot's page, and add the bot to a private server of your own.
+2. Make a pairing code and type `/pair` with it in the channel.
+
+From then on the bot acts only for your account, in that channel and the threads
+under it. The token is stored in `~/.agent-pipeline/secrets.json`, never in a
+repo and never in the page.
+
+**What it sends** is set per kind of event: Send now, In the digest (7 am, hourly, or
+both), or Off. The kinds are blockers, questions, crew asks, auto-merge warnings,
+merges, pull requests ready, held changes, plan usage lines, the morning brief,
+findings, proposals and daily usage. Quiet hours and a daily cap apply to everything
+but blockers.
+
+**Which agents talk:** the messenger agent (Crew lead by default) speaks for the crew.
+Each agent's `discord` setting is `via-messenger`, `direct` (sent at once in its own
+name) or `off`.
+
+**Answering:**
+- **Approve or Decline** on a crew ask.
+- **Reply** under an agent's question: the reply goes back to it.
+- **Approve, then Confirm** within a minute, on a held pull request. This can be
+  switched off in Limits.
+- **Hold** or **Merge now** on an auto-merge warning.
+- Commands: `/status`, `/pause` and `/resume` a runner, `/ask` an agent, `/brief`,
+  `/quiet` for some hours, and `/look`.
+
+**Looking into something:** write in the channel in plain words, such as "look into
+why the notes save fails in musicianist". The bot works out the repo and opens a
+thread. A read-only agent looks at the code, the git history and the run logs, and
+answers there with its evidence. Its cap is `lookCapUsd` ($1 by default), and none
+run past the crew's plan-usage line.
+- **Make it a story** opens a queued issue.
+- **Add as proposal** keeps it for later.
+- **Open a chat** starts a code chat mirrored into the thread, which can open a pull
+  request.
+- **A reply** in the thread digs further.
+
+Changing settings, trust and the auto-merge rule stays in the UI.
+
 ## What agents can and cannot do
 
 Every stage runs with an allow list, and anything off the list is denied. The planner and reviewer can only read. The implementer can edit files in its worktree and run the commands in `agentCommands`. No agent is given permission to commit, push, install packages, or open or merge a pull request; the runner does that, after the checks and the review pass. The config is read from your main checkout, so an agent cannot turn `autoMerge` on.

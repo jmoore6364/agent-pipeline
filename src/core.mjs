@@ -196,6 +196,8 @@ export function saveSettings(patch) {
   }
   if (patch.useApiKey !== undefined) next.useApiKey = Boolean(patch.useApiKey)
   if (patch.crewEnabled !== undefined) next.crewEnabled = Boolean(patch.crewEnabled)
+  // Checked by notify.mjs's cleanDiscord before it gets here.
+  if (patch.discord && typeof patch.discord === 'object') next.discord = patch.discord
   writeJson(SETTINGS_FILE, next)
   return next
 }

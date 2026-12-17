@@ -20,7 +20,11 @@ import { cancelJob, jobLog, logTail, promote, reconcileJobs, releaseOverview, re
 import { closePull, dependabotOverview, storyFor } from './dependabot.mjs'
 import { deleteSession, getSession, listMessages, listSessions } from './db.mjs'
 import { approvalsFor, evidenceState, noteEvidence } from './approvals.mjs'
-import { clearStaleRun, closeNote, crewSummary, crewTick, decidePending, deleteAgent, getAgent, postNote, runAgent, saveAgent, seedCrew } from './crew.mjs'
+import { autoMergeTick, holdMerge, mergeSoon, plannedMerge, reasonText } from './automerge.mjs'
+import { clearStaleRun, closeNote, crewSummary, crewTick, decidePending, deleteAgent, eventsBetween, getAgent, listAgents, observe, onCrewEvent, postNote, runAgent, saveAgent, seedCrew } from './crew.mjs'
+import { discordStatus, forgetToken, openThread, refreshCommands, saveToken, say, sendTest, sendTo, startDiscord, startPairing, stopDiscord } from './discord.mjs'
+import { answerMessage, chatOpening, guessRepo, lookById, lookByThread, lookRunning, lookToProposal, lookToStory, newLook, runLook, setLook } from './look.mjs'
+import { EVENT_KINDS, cleanDiscord, digestTick, discordSettings, notify, notifyState } from './notify.mjs'
 import { installTap, planUsage, removeTap, tapState } from './plan-usage.mjs'
 import { deleteMemory, memories, proposalBody, proposals, saveMemory, updateProposal } from './knowledge.mjs'
 import {
@@ -503,7 +507,7 @@ async function decide(repo, number, action, note = '') {
 const firstLineOf = (text) => String(text).trim().split('\n')[0].slice(0, 200)
 
 /** The Merge button: merges one of the repo's open pull requests with the repo's merge method. */
-async function mergePull(repo, number) {
+async function mergePull(repo, number, by = 'you', method = '') {
   const entry = issueCache.get(repo.name)
   const pr = entry?.prs.find((p) => p.number === number)
   if (!pr) throw new Error('That is not an open pull request in this repo, or it is a draft.')
@@ -513,8 +517,8 @@ async function mergePull(repo, number) {
     throw new Error(`#${number} targets ${rs.production}, which only changes by promoting ${rs.promoteFrom}. Bring it to ${rs.promoteFrom} instead${pr.author === 'app/dependabot' ? ' (the Dependabot panel does that)' : ''}, or change its base to ${rs.promoteFrom} on GitHub.`)
   }
   const cfg = await loadRepoConfig(repo.path)
-  const how = await mergePr(repo.path, number, cfg.mergeMethod || 'squash')
-  noteEvidence(repo.name, `pr ${number}`, how === 'merged' ? 'merged' : 'merging', how === 'merged' ? 'Merged by you' : 'You asked GitHub to merge it once its requirements are met')
+  const how = await mergePr(repo.path, number, method || cfg.autoMerge?.method || cfg.mergeMethod || 'squash')
+  noteEvidence(repo.name, `pr ${number}`, how === 'merged' ? 'merged' : 'merging', how === 'merged' ? `Merged by ${by}` : `${by === 'you' ? 'You' : by} asked GitHub to merge it once its requirements are met`)
   if (how === 'merged') {
     entry.prs = entry.prs.filter((pr) => pr.number !== number)
     fireEvent(repo, 'pr-merged', { pr: number })
@@ -885,6 +889,7 @@ function state() {
     ledger: readJson(path.join(HOME, 'ledger.json'), {}),
     plan: { ...planUsage(), tap: tapState() },
     crew: crewSummary(),
+    discord: { ...discordStatus(), settings: discordSettings(), kinds: EVENT_KINDS, ...notifyState() },
     modes: MODES,
     repos: repos().map((repo) => {
       const paths = repoPaths(repo.name)
@@ -901,7 +906,8 @@ function state() {
         log: existsSync(paths.log) ? tail(readFileSync(paths.log, 'utf8').slice(-40_000), 60) : '',
         issues,
         prs,
-        approvals: approvalsFor(repo, prs, issuesFor(repo).cfg, issues),
+        approvals: approvalsFor(repo, prs, issuesFor(repo).cfg, issues).map((c) => ({ ...c, autoMerge: plannedMerge(repo.name, c.number) })),
+        autoMergeRule: issuesFor(repo).cfg?.autoMerge || null,
         issuesLoaded: at > 0,
         error,
         runs: runsFor(repo),
@@ -921,6 +927,280 @@ function state() {
         })()
       }
     })
+  }
+}
+
+// ---------------------------------------------------------------- outside: auto-merge, notifications, Discord
+
+const shortName = (name) => name.split('/').pop()
+
+/** The open pipeline pull requests of every repo, as the auto-merge rule and the notifier see them. */
+function changesByRepo() {
+  return repos().map((repo) => {
+    const entry = issuesFor(repo)
+    return { repo, cfg: entry.cfg || {}, changes: entry.at ? approvalsFor(repo, entry.prs, entry.cfg, entry.issues) : [] }
+  })
+}
+
+const outsideHooks = {
+  merge: async (repoOrName, number, by = 'you', method) => {
+    const repo = typeof repoOrName === 'string' ? findRepo(repoOrName) : repoOrName
+    return (await mergePull(repo, Number(number), by, method)).how
+  },
+  notify: (kind, m) => notify(kind, m)
+}
+
+let lastPlanBand = null
+const seenProposals = new Map()
+let seenRepoState = null
+
+/** Turns what changed since the last look into notifications. Each is announced once (notify keeps the keys). */
+async function announce(all) {
+  for (const { repo, changes } of all) {
+    for (const c of changes) {
+      if (c.level === 'held') {
+        notify('held', {
+          key: `held:${repo.name}#${c.number}:${c.head}`,
+          repo: repo.name,
+          title: `Held for you: #${c.number} ${c.title}`.slice(0, 240),
+          text: `Why: ${reasonText(c.reasons)}.${discordSettings().heldFromDiscord ? '\nApprove, then Confirm within a minute, merges it.' : ''}`,
+          url: c.url,
+          buttons: discordSettings().heldFromDiscord ? [{ id: `held:y:${repo.name}:${c.number}`, label: 'Approve', style: 'ok' }] : []
+        })
+      } else if (c.fromRunner && !plannedMerge(repo.name, c.number)) {
+        notify('review', { key: `review:${repo.name}#${c.number}`, repo: repo.name, title: `Ready for review: #${c.number} ${c.title}`.slice(0, 240), text: `${c.level === 'low' ? 'Low' : 'Ordinary'} risk · ${c.stories.length} stor${c.stories.length === 1 ? 'y' : 'ies'}`, url: c.url })
+      }
+    }
+    const open = proposals(repo.name).filter((p) => p.status === 'open')
+    const before = seenProposals.get(repo.name)
+    if (before !== undefined && open.length > before) {
+      const fresh = open.slice(-(open.length - before))
+      notify('proposal', { repo: repo.name, title: `${fresh.length} new proposal${fresh.length === 1 ? '' : 's'}`, text: fresh.map((p) => `• ${p.title}`).join('\n') })
+    }
+    seenProposals.set(repo.name, open.length)
+  }
+  // Blockers: a base branch that fails, a setup step that fails.
+  const now = observe()
+  if (seenRepoState) {
+    for (const e of eventsBetween(seenRepoState, now)) {
+      if (e.trigger === 'base-broken' || e.trigger === 'setup-failed') notify('blocker', { title: e.why.replace(/^the /, 'The '), text: 'The runner stopped. The Base keeper looks into it if the crew is on.' })
+    }
+  }
+  seenRepoState = now
+  // Plan usage crossing the crew's line or the batch pause line, either way.
+  const s = settings()
+  if (!s.useApiKey) {
+    const u = planUsage()
+    const pct = Math.max(u.five?.estimate || 0, u.week?.estimate || 0)
+    const band = pct >= s.planPauseAt && s.planPauseAt ? 2 : pct >= s.crewPauseAt && s.crewPauseAt ? 1 : 0
+    if (lastPlanBand !== null && band !== lastPlanBand) {
+      const text = ['Under the crew line again: everything runs.', `Past ${s.crewPauseAt}%: crew agents stop waking.`, `Past ${s.planPauseAt}%: new batches pause until the reset.`][band]
+      notify('plan', { title: `Plan usage about ${Math.round(pct)}%`, text })
+    }
+    lastPlanBand = band
+  }
+}
+
+let outsideBusy = false
+async function outsideTick() {
+  if (outsideBusy) return
+  outsideBusy = true
+  try {
+    const all = changesByRepo()
+    const did = await autoMergeTick(all, outsideHooks)
+    if (did.some((d) => d.did === 'merged')) pushState()
+    if (discordSettings().enabled) {
+      await announce(all)
+      await digestTick()
+    }
+  } catch (error) {
+    console.error(`Auto-merge and notifications: ${error.message}`)
+  } finally {
+    outsideBusy = false
+  }
+}
+
+// Crew notes for you, and crew asks, go out through the messenger.
+onCrewEvent((type, data) => {
+  const d = discordSettings()
+  if (!d.enabled) return
+  const agents = listAgents()
+  const nameOf = (id) => agents.find((a) => a.id === id)?.name || id
+  if (type === 'pending') {
+    notify('ask', {
+      repo: data.action.repo,
+      from: nameOf(data.action.agent),
+      title: `${nameOf(data.action.agent)} asks: ${data.text}`.slice(0, 240),
+      text: data.action.why || '',
+      buttons: [
+        { id: `ask:y:${data.id}`, label: 'Approve', style: 'ok' },
+        { id: `ask:n:${data.id}`, label: 'Decline', style: 'no' }
+      ]
+    })
+    return
+  }
+  if (type !== 'note' || data.to !== 'you' || data.from === 'you') return
+  const agent = agents.find((a) => a.id === data.from)
+  const isMessenger = data.from === d.messenger
+  if (!agent || (!isMessenger && agent.discord === 'off')) return
+  const kind = { blocker: 'blocker', question: 'question', brief: 'brief' }[data.kind] || 'finding'
+  const [first, ...more] = data.says.split('\n')
+  notify(kind, {
+    repo: data.repo,
+    from: isMessenger ? agent.name : `${agent.name}${agent.discord === 'direct' ? '' : ` · via ${nameOf(d.messenger)}`}`,
+    title: first.slice(0, 240),
+    text: [more.join('\n').trim(), data.evidence?.length ? data.evidence.map((e) => `\`${e}\``).join(' · ') : ''].filter(Boolean).join('\n\n'),
+    direct: agent.discord === 'direct',
+    replyTo: kind === 'question' || kind === 'blocker' ? { noteId: data.id, agent: data.from } : null
+  })
+})
+
+/** /status: one line per repo. */
+function statusText() {
+  const lines = repos().map((repo) => {
+    const entry = issuesFor(repo)
+    const pid = runnerPid(repo.name)
+    const st = pid ? readJson(repoPaths(repo.name).status, {}) : null
+    const ready = entry.issues.filter((i) => i.state === 'ready').length
+    const waiting = entry.prs.filter((p) => p.pipeline).length
+    return `**${shortName(repo.name)}** · ${pid ? st?.state || 'running' : 'stopped'} · ${ready} queued · ${waiting} PR${waiting === 1 ? '' : 's'} waiting`
+  })
+  const u = planUsage()
+  if (!settings().useApiKey && (u.five || u.week)) lines.push(`Plan: 5-hour about ${Math.round(u.five?.estimate || 0)}%, week about ${Math.round(u.week?.estimate || 0)}%`)
+  return lines.join('\n') || 'No repos yet.'
+}
+
+/** Discord: a request to look into something. Finds the repo, opens a thread, runs the look and answers there. */
+async function startLook({ text, repo, channelId, messageId }) {
+  const names = repos().map((r) => r.name)
+  const guess = repo ? [repo] : guessRepo(text, names)
+  const threadId = await openThread(channelId, messageId, text)
+  const look = newLook({ text, repo: guess.length === 1 ? guess[0] : '', threadId })
+  if (guess.length !== 1) {
+    const choices = (guess.length ? guess : names).slice(0, 5)
+    await sendTo(threadId, {
+      kind: 'look',
+      title: 'Which repo?',
+      text: guess.length ? 'More than one repo matches.' : 'I could not tell from the message.',
+      buttons: choices.map((n) => ({ id: `look:repo:${look.id}:${n}`, label: shortName(n) }))
+    })
+    return
+  }
+  await lookRound(look.id, text)
+}
+
+async function lookRound(id, question) {
+  const look = lookById(id)
+  const cap = discordSettings().lookCapUsd
+  await say(look.threadId, `Looking into it in ${shortName(look.repo)} · cap ${Number(cap).toFixed(2)}${lookRunning() ? ' · after the one running now' : ''}`)
+  try {
+    const done = await runLook(id, question)
+    // Always answered in its thread: you asked for it.
+    await sendTo(look.threadId, answerMessage(done))
+  } catch (error) {
+    await say(look.threadId, `Could not look into it: ${String(error.message).split('\n')[0]}`)
+  }
+}
+
+/** A message in one of our threads: more for the look, or the next message of its chat. */
+async function threadMessage(threadId, text) {
+  const look = lookByThread(threadId)
+  if (!look) return
+  if (look.chat) return chatInThread(look, text)
+  if (!look.repo) return say(threadId, 'Pick the repo with a button above first.')
+  return lookRound(look.id, text)
+}
+
+/** Sends a chat message and posts the agent's reply to the thread when it is done. */
+function chatInThread(look, text) {
+  let reply = ''
+  let tools = 0
+  const message = look.chat ? { sessionId: look.chat, mode: 'code', text } : { repoName: look.repo, mode: 'code', text }
+  return new Promise((resolve) => {
+    sendMessage(message, (event) => {
+      broadcast('chat', event)
+      if (event.type === 'start' && !look.chat) setLook(look.id, { chat: event.session })
+      if (event.type === 'delta') reply += event.text
+      if (event.type === 'tool') tools += 1
+      if (event.type === 'done') say(look.threadId, `${reply.trim() || 'Done.'}${tools ? `\n\n_${tools} tool use${tools === 1 ? '' : 's'}${event.costUsd ? ` · ${Number(event.costUsd).toFixed(2)}` : ''}_` : ''}`).finally(resolve)
+      if (event.type === 'error') say(look.threadId, `The chat stopped: ${event.problem || 'error'}`).finally(resolve)
+    }).catch((error) => say(look.threadId, `Could not start the chat: ${error.message}`).finally(resolve))
+  })
+}
+
+const discordHooks = {
+  agents: () => listAgents().filter((a) => !a.broken),
+  status: async () => statusText(),
+  startRunner: async (name) => {
+    await startRunner(findRepo(name))
+    return `${shortName(name)} runner started.`
+  },
+  stopRunner: async (name) => {
+    stopRunner(findRepo(name))
+    return `${shortName(name)} runner stopped; its running stories went back to the queue.`
+  },
+  askAgent: (agent, text) => {
+    postNote({ from: 'you', to: agent, kind: 'question', says: text })
+    return `Asked. ${getAgent(agent)?.name || agent} reads it the next time it wakes${settings().crewEnabled ? '' : ' (the crew is off: run it from the Crew screen)'}.`
+  },
+  brief: async () => {
+    const id = discordSettings().messenger
+    runAgent(id, { reason: 'you asked for a brief on Discord', hooks: crewHooks }).catch((error) => console.error(`Brief: ${error.message}`))
+    return `${getAgent(id)?.name || id} is writing a brief; it arrives here in a minute or two.`
+  },
+  decideCrew: (id, approve) => decidePending(id, approve, crewHooks),
+  merge: (name, number, by) => outsideHooks.merge(name, number, by),
+  hold: (name, number) => holdMerge(findRepo(name), number, 'you, from Discord').then(() => forget(findRepo(name))),
+  mergeNow: async (name, number) => {
+    mergeSoon(name, number)
+    await outsideTick()
+  },
+  answerNote: ({ noteId, agent }, text) => postNote({ from: 'you', to: agent, kind: 'answer', says: text, re: noteId }),
+  threadParent: (channelId) => (lookByThread(channelId) ? discordSettings().channelId : null),
+  threadMessage,
+  look: startLook,
+  lookButton: async (verb, rest, i) => {
+    const id = rest[0]
+    const look = lookById(id)
+    if (!look) throw new Error('That request is gone.')
+    if (verb === 'repo') {
+      setLook(id, { repo: rest.slice(1).join(':'), status: 'queued' })
+      lookRound(id, look.question)
+      return `Looking in ${shortName(rest.slice(1).join(':'))}`
+    }
+    if (verb === 'story') return `Story: ${await lookToStory(id)}`
+    if (verb === 'prop') return lookToProposal(id)
+    if (verb === 'chat') {
+      chatInThread(look, chatOpening(look))
+      return 'Chat started: write here to talk to it'
+    }
+    return null
+  }
+}
+
+async function discordAction(body) {
+  switch (body.action) {
+    case 'token':
+      saveToken(body.token)
+      stopDiscord()
+      startDiscord(discordHooks)
+      return discordStatus()
+    case 'forget':
+      stopDiscord('Disconnected; the token is deleted.')
+      forgetToken()
+      saveSettings({ discord: { ...discordSettings(), enabled: false, userId: '', channelId: '', guildId: '' } })
+      return discordStatus()
+    case 'pair':
+      return { code: startPairing() }
+    case 'test':
+      await sendTest()
+      return { ok: true }
+    case 'settings':
+      saveSettings({ discord: cleanDiscord(body.discord || {}) })
+      refreshCommands()
+      return discordSettings()
+    default:
+      throw new Error('Unknown action.')
   }
 }
 
@@ -1247,8 +1527,11 @@ async function api(req, url) {
       // An app's log by its name; `prepare` is the setup steps' log.
       return { text: previewLog(id, q.get('app') || 'prepare') }
     }
-    case 'POST /api/settings':
-      return saveSettings(body)
+    case 'POST /api/settings': {
+      // Discord settings change only through /api/discord, so an old form cannot undo a pairing.
+      const { discord, ...rest } = body
+      return saveSettings(rest)
+    }
     case 'POST /api/plan':
       // Points Claude Code's status line at the tap that saves plan usage, or takes it away.
       if (body.action === 'connect') return { tap: installTap({ replace: Boolean(body.replace) }) }
@@ -1256,6 +1539,22 @@ async function api(req, url) {
       throw new Error('Unknown action.')
     case 'POST /api/crew':
       return crewAction(body)
+    case 'POST /api/discord':
+      return discordAction(body)
+    case 'POST /api/automerge': {
+      const repo = findRepo(body.repo)
+      if (body.action === 'hold') {
+        await holdMerge(repo, Number(body.number))
+        forget(repo)
+        return { ok: true }
+      }
+      if (body.action === 'now') {
+        mergeSoon(repo.name, Number(body.number))
+        await outsideTick()
+        return { ok: true }
+      }
+      throw new Error('Unknown action.')
+    }
     case 'GET /api/chat/sessions':
       return (await listSessions()).map((session) => ({ ...session, running: isRunning(session.id), terminal: inTerminal(session.id) }))
     case 'GET /api/chat/messages': {
@@ -1383,6 +1682,10 @@ export function startServer({ port = 4317, open = true } = {}) {
   clearStaleRun(pidAlive)
   seedCrew()
   setInterval(() => crewTick(crewHooks).catch((error) => console.error(`Crew: ${error.message}`)), 60_000).unref()
+  // Auto-merge, and what goes out to Discord.
+  setInterval(outsideTick, 60_000).unref()
+  setTimeout(outsideTick, 25_000).unref()
+  startDiscord(discordHooks)
   setTimeout(sweep, 20_000).unref()
   // A comment line now and then keeps an idle stream from being dropped.
   setInterval(() => streams.forEach((res) => res.write(': ping\n\n')), 25_000).unref()
