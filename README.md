@@ -11,7 +11,11 @@ Label GitHub stories `agent:ready` and a pipeline of coding agents takes them fr
 - [Proposals and the crew](https://jmoore6364.github.io/agent-pipeline/tour/proposals.html): agents suggest stories; standing agents watch your repos
 - [Replays](https://jmoore6364.github.io/agent-pipeline/tour/replays.html): try a new model or prompt on stories you already shipped
 
-The site also has the design notes. The same pages are in [`docs/`](docs/index.html), and with the UI running at http://127.0.0.1:4317/docs/ (**Design notes** at the bottom of the menu).
+And the design notes each feature started from, written before the build:
+
+- [Agent pipeline](https://jmoore6364.github.io/agent-pipeline/designs/pipeline.html), [Agent crew](https://jmoore6364.github.io/agent-pipeline/designs/crew.html), [Discord and auto-merge](https://jmoore6364.github.io/agent-pipeline/designs/discord.html)
+
+The same pages are in [`docs/`](docs/index.html), and with the UI running at http://127.0.0.1:4317/docs/ (**Design notes** at the bottom of the menu).
 
 ## What happens to a batch
 
