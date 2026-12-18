@@ -43,6 +43,7 @@ const BIN = path.resolve(HERE, '..', 'bin', 'agent-pipeline.mjs')
 const TOKEN = randomBytes(24).toString('hex')
 // The command center, built by `npm run build` in web/. Without a build the classic page is served.
 const DIST = path.resolve(HERE, '..', 'web', 'dist')
+const DOCS = path.resolve(HERE, '..', 'docs')
 const TYPES = { '.js': 'text/javascript', '.css': 'text/css', '.svg': 'image/svg+xml', '.woff2': 'font/woff2', '.woff': 'font/woff', '.png': 'image/png', '.json': 'application/json' }
 
 // ---------------------------------------------------------------- live events
@@ -1636,6 +1637,15 @@ export function startServer({ port = 4317, open = true } = {}) {
       if (!existsSync(file)) return send(404, 'text/plain', 'Not found')
       res.writeHead(200, { 'Content-Type': TYPES[path.extname(file)] || 'application/octet-stream', 'Cache-Control': 'max-age=31536000, immutable', 'X-Content-Type-Options': 'nosniff' })
       return res.end(readFileSync(file))
+    }
+    if (req.method === 'GET' && (url.pathname === '/docs' || url.pathname.startsWith('/docs/'))) {
+      // The design notes in the repo's docs folder: the index and docs/designs/<name>.html, nothing else
+      if (url.pathname === '/docs') { res.writeHead(302, { Location: '/docs/' }); return res.end() }
+      const rest = url.pathname.slice('/docs/'.length)
+      const page = rest === '' ? 'index.html' : /^designs\/[a-z0-9-]+\.html$/.test(rest) ? rest : null
+      const file = page && path.join(DOCS, page)
+      if (!file || !existsSync(file)) return send(404, 'text/plain', 'Not found')
+      return send(200, 'text/html; charset=utf-8', readFileSync(file, 'utf8'))
     }
     if (!url.pathname.startsWith('/api/')) return send(404, 'text/plain', 'Not found')
     if (req.headers['x-pipeline-token'] !== TOKEN) return send(403, 'application/json', '{"error":"Reload the page."}')
