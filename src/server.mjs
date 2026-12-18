@@ -1642,7 +1642,7 @@ export function startServer({ port = 4317, open = true } = {}) {
       // The site in the repo's docs folder: the index, designs/ and tour/ pages, and assets/ stylesheets, nothing else
       if (url.pathname === '/docs') { res.writeHead(302, { Location: '/docs/' }); return res.end() }
       const rest = url.pathname.slice('/docs/'.length)
-      const page = rest === '' ? 'index.html' : /^(designs|tour)\/[a-z0-9-]+\.html$|^assets\/[a-z0-9-]+\.css$/.test(rest) ? rest : null
+      const page = rest === '' ? 'index.html' : rest === 'designs/' ? 'designs/index.html' : /^(designs|tour)\/[a-z0-9-]+\.html$|^assets\/[a-z0-9-]+\.css$/.test(rest) ? rest : null
       const file = page && path.join(DOCS, page)
       if (!file || !existsSync(file)) return send(404, 'text/plain', 'Not found')
       return send(200, page.endsWith('.css') ? 'text/css; charset=utf-8' : 'text/html; charset=utf-8', readFileSync(file, 'utf8'))
