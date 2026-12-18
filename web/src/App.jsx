@@ -464,7 +464,10 @@ export default function App() {
             }}
           />
         </div>
-        <a href="/classic" className="mt-auto text-xs text-dim">
+        <a href="/docs/" target="_blank" rel="noreferrer" className="mt-auto text-xs text-dim">
+          Design notes
+        </a>
+        <a href="/classic" className="text-xs text-dim">
           Open the classic page
         </a>
       </nav>
