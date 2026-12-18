@@ -1,0 +1,32 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Proposals and the crew · agent-pipeline</title>
+<link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Chakra+Petch:wght@400;500;600;700&family=JetBrains+Mono:wght@400;700&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="../assets/site.css"></head><body><header class="top"><a class="brand" href="../"><i></i>agent-pipeline</a><nav>
+<a href="../tour/bridge.html">Bridge</a><a href="../tour/batch.html">How a batch runs</a><a href="../tour/approvals.html">Approvals and risk</a><a href="../tour/skills.html">Skill builder</a><a href="../tour/proposals.html" class="on">Proposals and the crew</a><a href="../tour/replays.html">Replays</a>
+<a href="../#designs">Designs</a></nav><a class="gh" href="https://github.com/jmoore6364/agent-pipeline">GitHub &rarr;</a></header><main>
+<p class="kicker">Tour · 5</p><h1>Proposals and the crew</h1><p class="lede">Agents notice work worth doing and <b>propose it as a story you approve</b>. A crew of standing agents watches your repos between batches.</p>
+<div class="mock"><div class="bar"><i></i><i></i><i></i><span>127.0.0.1:4317</span></div><div class="app"><div class="side"><div class="t">Agent Command</div>
+<a>01 · Bridge</a><a>02 · Queue</a><a>03 · Approvals</a><a>04 · Agents</a><a>05 · Crew</a><a>06 · Skills</a><a>07 · Memory</a><a class="on">08 · Proposals</a><a>09 · Usage</a><a>10 · Evals</a><a>11 · Runs</a><a>12 · Limits</a></div><div class="screen"><div class="head"><div><div class="where">Proposals · live</div><div class="repo">example/shop</div></div><div class="r"><span class="pill mint">● Runner online</span><span class="pill">Subscription</span><span class="btn coral">Stop runner</span></div></div>
+<div class="pnl"><h4>Proposals <small>nothing reaches GitHub without your approval</small></h4>
+<div class="row"><span class="pill cyan">Scout</span><span class="grow"><b>Guest checkout keeps the cart after sign-in</b><br><span class="dim">Why: signing in drops a guest's cart (cart.ts:120). 3 criteria · 2 files</span></span><span class="btn mint">Approve and queue</span><span class="btn">Approve</span><span class="btn">Dismiss</span></div>
+<div class="row"><span class="pill violet">Reviewer</span><span class="grow"><b>The Refund button does nothing on mobile</b><br><span class="dim">Noticed while reviewing #38: the handler is only bound on wide screens.</span></span><span class="btn mint">Approve and queue</span><span class="btn">Approve</span><span class="btn">Dismiss</span></div></div>
+<div class="pnl"><h4>Crew <small>standing agents · trust ladder</small></h4>
+<div class="row"><span class="pill violet">Steward</span><span class="grow dim">Watches runners and story labels; puts left-behind stories back</span><span class="pill mint">Act</span></div>
+<div class="row"><span class="pill violet">Base keeper</span><span class="grow dim">Wakes when the base branch fails; says what broke and proposes the fix</span><span class="pill amber">Suggest</span></div>
+<div class="row"><span class="pill violet">Crew lead</span><span class="grow dim">Morning brief across repos; the one that messages you</span><span class="pill">Watch</span></div></div></div></div></div><p class="caption">Proposals from the scout and from a reviewer, and the crew with each agent's level of trust.</p>
+<h2>Proposals</h2><ul class="points">
+<li><b>Where they come from:</b> reviewers note problems beyond the story they check (a bug next door, a dead control, missing tests), and a read-only scout looks over the repo when the queue is empty, on a schedule and within a cap.</li>
+<li><b>Each has</b> a why, acceptance criteria and the files involved.</li>
+<li><b>Approve</b> makes it a GitHub issue the pipeline can run; <b>Approve and queue</b> labels it <code>agent:ready</code> too; <b>Dismiss</b> means it's never proposed again. Proposals are checked against closed issues, so done work isn't suggested twice.</li>
+<li><b>Memory:</b> what agents learn about a repo (how to run it, what tripped them up) is kept and recalled in later runs.</li></ul>
+<h2>The crew</h2><ul class="points">
+<li><b>Standing agents</b> defined in plain files, from templates like Steward, Base keeper, Setup doctor, Triage and Crew lead: what wakes them (a stopped runner, a failing base, new proposals, a schedule, a note addressed to them), which repos they watch, what they may do, and what they must ask first.</li>
+<li><b>A trust ladder:</b> <i>watch</i> (notes only), <i>suggest</i> (every action waits in Approvals), <i>act</i> (allowed actions happen, ask-first ones wait). Every new agent starts at watch. Changing config always asks; merging is never theirs.</li>
+<li><b>A board</b> where they leave notes for you and each other, with daily caps and expiry so it doesn't fill up.</li>
+<li><b>Limited by your plan:</b> the crew pauses at its own plan-usage line, below the runner's.</li>
+<li><b>One voice on Discord</b> if you want: pick the agent that messages you, approve held pull requests from there, or ask it to look into something in a repo. See the <a href="../designs/discord.html">Discord design</a>.</li></ul>
+<p class="note">Screens on this site are drawn for illustration, with made-up repos and stories. The <a href="https://github.com/jmoore6364/agent-pipeline#readme">README</a> is the full reference.</p>
+<div class="next"><span><a href="skills.html">&larr; Skill builder</a></span><span><a href="replays.html">Replays &rarr;</a></span></div>
+</main></body></html>

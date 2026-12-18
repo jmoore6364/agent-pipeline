@@ -1,0 +1,33 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Approvals and risk · agent-pipeline</title>
+<link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Chakra+Petch:wght@400;500;600;700&family=JetBrains+Mono:wght@400;700&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="../assets/site.css"></head><body><header class="top"><a class="brand" href="../"><i></i>agent-pipeline</a><nav>
+<a href="../tour/bridge.html">Bridge</a><a href="../tour/batch.html">How a batch runs</a><a href="../tour/approvals.html" class="on">Approvals and risk</a><a href="../tour/skills.html">Skill builder</a><a href="../tour/proposals.html">Proposals and the crew</a><a href="../tour/replays.html">Replays</a>
+<a href="../#designs">Designs</a></nav><a class="gh" href="https://github.com/jmoore6364/agent-pipeline">GitHub &rarr;</a></header><main>
+<p class="kicker">Tour · 3</p><h1>Approvals and risk</h1><p class="lede">Every pull request is sorted by risk from its diff. <b>Ordinary changes wait for you; risky ones are held and say why;</b> low-risk ones can merge by a rule you set.</p>
+<div class="mock"><div class="bar"><i></i><i></i><i></i><span>127.0.0.1:4317</span></div><div class="app"><div class="side"><div class="t">Agent Command</div>
+<a>01 · Bridge</a><a>02 · Queue</a><a class="on">03 · Approvals</a><a>04 · Agents</a><a>05 · Crew</a><a>06 · Skills</a><a>07 · Memory</a><a>08 · Proposals</a><a>09 · Usage</a><a>10 · Evals</a><a>11 · Runs</a><a>12 · Limits</a></div><div class="screen"><div class="head"><div><div class="where">Approvals · live</div><div class="repo">example/api</div></div><div class="r"><span class="pill mint">● Runner online</span><span class="pill">Subscription</span><span class="btn coral">Stop runner</span></div></div>
+<div class="pnl"><h4>Waiting for you <small>held first</small></h4>
+<div class="row"><span class="pill coral">Held</span><span class="grow"><b>#52</b> Batch 9 · 3 stories<br><span class="dim">Changes a protected path: src/auth/session.ts · A test was switched off: orders.test.ts</span></span><span class="btn mint">Approve</span><span class="btn">Send back</span></div>
+<div class="row"><span class="pill amber">Normal</span><span class="grow"><b>#53</b> Batch 10 · 2 stories<br><span class="dim">All 7 criteria met · lint, build, 388 tests</span></span><span class="btn mint">Approve</span><span class="btn">Send back</span></div>
+<div class="row"><span class="pill mint">Low</span><span class="grow"><b>#54</b> Docs for the webhooks endpoint<br><span class="dim">Merging by the auto-merge rule in 7 min</span></span><span class="btn">Hold</span><span class="btn amber">Merge now</span></div></div>
+<div class="pnl"><h4>Evidence log <small>hash-chained</small></h4>
+<div class="row mono"><span class="dim">10:41</span><span class="grow">worktree story-61 from 4be1c0a</span></div>
+<div class="row mono"><span class="dim">10:58</span><span class="grow">checks round 1: lint ✓ build ✓ test ✗ (2 failed)</span></div>
+<div class="row mono"><span class="dim">11:09</span><span class="grow">review: 3 of 3 criteria met</span></div>
+<div class="row mono"><span class="dim">11:10</span><span class="grow">risk: held · protected path src/auth/session.ts</span></div></div></div></div></div><p class="caption">Held pull requests come first, with their reasons. Approve merges; Send back puts your note on each story and queues them again.</p>
+<h2>Risk levels</h2><ul class="points">
+<li><b>Low:</b> only docs, comments or added tests.</li>
+<li><b>Normal:</b> an ordinary code change. Waits for you.</li>
+<li><b>Held:</b> a test removed or switched off; build files, CI, dependencies or a lockfile; the pipeline's or agents' own settings; a protected path (logins, sessions, payments, migrations, secrets, and globs you add). Never merges by itself.</li></ul>
+<p>The rules read paths and changed lines only. They pick out what deserves a closer look; they don't judge the code.</p>
+<h2>Merging</h2><ul class="points">
+<li><b>By you,</b> from Approvals, the Bridge, or Discord (held ones ask you to confirm a second time).</li>
+<li><b>By a rule with a warning:</b> per repo, merge low (or low and normal) pull requests after a grace period. You're told first, with <b>Hold</b> and <b>Merge now</b>. A broken base branch or a plan near its limit calls the merge off.</li>
+<li><b>Never</b> when a story was left out, when GitHub's own checks fail, or when it's held.</li></ul>
+<h2>Evidence</h2><p>Each repo keeps an append-only log of what happened: the commit each worktree came from, every round of checks, every review, the risk decision, and what you approved or sent back. Each line carries the hash of the one before, so an edited or removed line shows up.</p>
+<p class="note">Screens on this site are drawn for illustration, with made-up repos and stories. The <a href="https://github.com/jmoore6364/agent-pipeline#readme">README</a> is the full reference.</p>
+<div class="next"><span><a href="batch.html">&larr; How a batch runs</a></span><span><a href="skills.html">Skill builder &rarr;</a></span></div>
+</main></body></html>

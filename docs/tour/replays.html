@@ -1,0 +1,27 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Replays · agent-pipeline</title>
+<link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Chakra+Petch:wght@400;500;600;700&family=JetBrains+Mono:wght@400;700&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="../assets/site.css"></head><body><header class="top"><a class="brand" href="../"><i></i>agent-pipeline</a><nav>
+<a href="../tour/bridge.html">Bridge</a><a href="../tour/batch.html">How a batch runs</a><a href="../tour/approvals.html">Approvals and risk</a><a href="../tour/skills.html">Skill builder</a><a href="../tour/proposals.html">Proposals and the crew</a><a href="../tour/replays.html" class="on">Replays</a>
+<a href="../#designs">Designs</a></nav><a class="gh" href="https://github.com/jmoore6364/agent-pipeline">GitHub &rarr;</a></header><main>
+<p class="kicker">Tour · 6</p><h1>Replays</h1><p class="lede">Before a new model or a change to the agents' instructions touches live work, <b>run it on stories you already shipped and compare</b>.</p>
+<div class="mock"><div class="bar"><i></i><i></i><i></i><span>127.0.0.1:4317</span></div><div class="app"><div class="side"><div class="t">Agent Command</div>
+<a>01 · Bridge</a><a>02 · Queue</a><a>03 · Approvals</a><a>04 · Agents</a><a>05 · Crew</a><a>06 · Skills</a><a>07 · Memory</a><a>08 · Proposals</a><a>09 · Usage</a><a class="on">10 · Evals</a><a>11 · Runs</a><a>12 · Limits</a></div><div class="screen"><div class="head"><div><div class="where">Evals · live</div><div class="repo">example/notes-app</div></div><div class="r"><span class="pill mint">● Runner online</span><span class="pill">Subscription</span><span class="btn coral">Stop runner</span></div></div>
+<div class="pnl"><h4>Replay past stories <small>a new model or prompt earns its place first</small></h4>
+<div class="two"><div><span class="field">Model to try</span><div class="input">Sonnet 5.5</div></div><div><span class="field">Instructions to add</span><div class="input dim">optional</div></div></div>
+<span class="field" style="margin-top:8px">Stories · 24 picked</span><div class="input mono">#3 #5 #8 #9 #12 #13 #14 #17 #18 #21 …</div>
+<div style="margin-top:8px"><span class="btn violet">Replay</span></div></div>
+<div class="pnl"><h4>Replays</h4>
+<div class="row"><span class="grow"><b>Sonnet 5.5</b> on 24 stories</span><span class="mono">passed 23 / 24 (was 22)</span><span class="mono">fix rounds 0.4 (was 0.6)</span><span class="mono">≈$0.61 / story (was $1.84)</span><span class="pill mint">Better</span><span class="btn mint">Use for live stories</span></div>
+<div class="row"><span class="grow"><b>"Write the test first"</b> on 20 stories</span><span class="mono">passed 18 / 20 (was 19)</span><span class="mono">fix rounds 0.9 (was 0.7)</span><span class="pill coral">Not better</span></div></div></div></div></div><p class="caption">Two replays: a cheaper model that did as well, and a prompt change that didn't help.</p>
+<h2>How it works</h2><ul class="points">
+<li><b>Each story is rebuilt from the commit it was built on before,</b> in a worktree of its own, through the same plan, build, checks and review.</li>
+<li><b>Compared with the run that shipped it:</b> stories passed, fix rounds, and cost.</li>
+<li><b>Better only when</b> it passes at least as many, and cost and fix rounds are no worse. Press <b>Use for live stories</b> twice to adopt the model.</li>
+<li><b>Twenty to fifty stories</b> is enough to judge a change; fewer says too little.</li>
+<li>It tests <b>the whole pipeline</b> on your repos (its prompts, stages and review), not a model on a public benchmark.</li></ul>
+<p class="note">Screens on this site are drawn for illustration, with made-up repos and stories. The <a href="https://github.com/jmoore6364/agent-pipeline#readme">README</a> is the full reference.</p>
+<div class="next"><span><a href="proposals.html">&larr; Proposals and the crew</a></span><span><a href="../#designs">Design notes &rarr;</a></span></div>
+</main></body></html>

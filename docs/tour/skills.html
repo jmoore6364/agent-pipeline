@@ -1,0 +1,39 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Skill builder · agent-pipeline</title>
+<link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Chakra+Petch:wght@400;500;600;700&family=JetBrains+Mono:wght@400;700&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="../assets/site.css"></head><body><header class="top"><a class="brand" href="../"><i></i>agent-pipeline</a><nav>
+<a href="../tour/bridge.html">Bridge</a><a href="../tour/batch.html">How a batch runs</a><a href="../tour/approvals.html">Approvals and risk</a><a href="../tour/skills.html" class="on">Skill builder</a><a href="../tour/proposals.html">Proposals and the crew</a><a href="../tour/replays.html">Replays</a>
+<a href="../#designs">Designs</a></nav><a class="gh" href="https://github.com/jmoore6364/agent-pipeline">GitHub &rarr;</a></header><main>
+<p class="kicker">Tour · 4</p><h1>Skill builder</h1><p class="lede">Skills are instructions agents follow, in Claude Code's <code>SKILL.md</code> format. <b>Describe one, or point at a past run, and an agent drafts it from your code.</b></p>
+<div class="mock"><div class="bar"><i></i><i></i><i></i><span>127.0.0.1:4317</span></div><div class="app"><div class="side"><div class="t">Agent Command</div>
+<a>01 · Bridge</a><a>02 · Queue</a><a>03 · Approvals</a><a>04 · Agents</a><a>05 · Crew</a><a class="on">06 · Skills</a><a>07 · Memory</a><a>08 · Proposals</a><a>09 · Usage</a><a>10 · Evals</a><a>11 · Runs</a><a>12 · Limits</a></div><div class="screen"><div class="head"><div><div class="where">Skills · live</div><div class="repo">example/api</div></div><div class="r"><span class="btn">Library</span><span class="btn violet">Builder</span><span class="btn">Runs</span></div></div>
+<div class="pnl"><h4>Build a skill <small>an agent reads the repo and drafts it</small></h4>
+<span class="field">What should it do?</span><div class="input">Check every new API route checks the session and the user's role, and has a test for the 401 case.</div>
+<span class="field" style="margin-top:8px">Or learn from a past run</span><div class="input mono">#47 Admins can export invoices · fixed twice for a missing role check</div>
+<div style="margin-top:8px;display:flex;gap:6px"><span class="btn violet">Draft it</span><span class="btn">Write it myself</span></div></div>
+<div class="pnl"><h4>Draft · api-route-auth-check <small>read only · shared</small></h4>
+<pre class="skill"><span class="k">---
+name:</span> api-route-auth-check
+<span class="k">description:</span> Use on any change that adds or edits a route under src/routes/api.
+<span class="k">---</span>
+1. For each changed route, find where it calls requireSession().
+2. Check it reads the user's role before it reads or writes data it doesn't own.
+3. Look for a test that calls it signed out (401) and as the wrong user (403).
+Report each route as pass or fail, with the file and line.</pre>
+<div style="margin-top:8px;display:flex;gap:6px;flex-wrap:wrap"><span class="btn violet">Try it</span><span class="btn">on pull request #58</span><span class="btn">Triggers &amp; results</span><span class="btn mint">Save</span></div></div></div></div></div><p class="caption">The builder drafting a skill from a description and a past run that needed two fix rounds.</p>
+<h2>Build</h2><ul class="points">
+<li><b>Describe it, or learn from a run.</b> Pick a story that needed fix rounds and the agent turns how it was fixed into a skill that gets it right the first time.</li>
+<li><b>Drafted from the repo's code</b> by a read-only agent, within a cap. Edit the draft, then <b>Try it</b> on the repo, an issue or a pull request before saving.</li>
+<li><b>Improve with an agent</b> redrafts an existing skill.</li>
+<li><b>Where they live:</b> shared skills in your home folder for every repo (or the ones you tick); a repo's own in <code>.claude/skills/</code>, where saving one opens a pull request. They also work when you run <code>claude</code> yourself.</li></ul>
+<h2>Run</h2><ul class="points">
+<li><b>By hand</b> with Run, or <code>agent-pipeline skill --id shared:&lt;name&gt;</code>.</li>
+<li><b>By trigger:</b> every N hours, or the <code>skill:&lt;name&gt;</code> label on one of your issues or pull requests.</li>
+<li><b>As a gate</b> after a story's checks: <i>advisory</i> says what it would have blocked; <i>block</i> sends the story back to its implementer as a fix round.</li>
+<li><b>Read-only skills</b> report a summary, findings and a verdict. Skills that change code work in their own worktree, and their change goes through your checks and the review agent before it becomes a pull request.</li>
+<li><b>Results</b> go under Runs and, if you ask, become proposals, memory, or a comment on the issue or pull request. Triggered runs share a daily cap.</li></ul>
+<p class="note">Screens on this site are drawn for illustration, with made-up repos and stories. The <a href="https://github.com/jmoore6364/agent-pipeline#readme">README</a> is the full reference.</p>
+<div class="next"><span><a href="approvals.html">&larr; Approvals and risk</a></span><span><a href="proposals.html">Proposals and the crew &rarr;</a></span></div>
+</main></body></html>

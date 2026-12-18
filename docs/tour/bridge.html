@@ -1,0 +1,43 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>The Bridge · agent-pipeline</title>
+<link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Chakra+Petch:wght@400;500;600;700&family=JetBrains+Mono:wght@400;700&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="../assets/site.css"></head><body><header class="top"><a class="brand" href="../"><i></i>agent-pipeline</a><nav>
+<a href="../tour/bridge.html" class="on">Bridge</a><a href="../tour/batch.html">How a batch runs</a><a href="../tour/approvals.html">Approvals and risk</a><a href="../tour/skills.html">Skill builder</a><a href="../tour/proposals.html">Proposals and the crew</a><a href="../tour/replays.html">Replays</a>
+<a href="../#designs">Designs</a></nav><a class="gh" href="https://github.com/jmoore6364/agent-pipeline">GitHub &rarr;</a></header><main>
+<p class="kicker">Tour · 1</p><h1>The Bridge</h1><p class="lede">Each repo opens on its Bridge: <b>what the agents are doing, what is waiting on you, and how much of your plan is left</b>, updating live.</p>
+<div class="mock"><div class="bar"><i></i><i></i><i></i><span>127.0.0.1:4317</span></div><div class="app"><div class="side"><div class="t">Agent Command</div>
+<a class="on">01 · Bridge</a><a>02 · Queue</a><a>03 · Approvals</a><a>04 · Agents</a><a>05 · Crew</a><a>06 · Skills</a><a>07 · Memory</a><a>08 · Proposals</a><a>09 · Usage</a><a>10 · Evals</a><a>11 · Runs</a><a>12 · Limits</a></div><div class="screen"><div class="head"><div><div class="where">Bridge · live</div><div class="repo">example/shop</div></div><div class="r"><span class="pill mint">● Runner online</span><span class="pill">Subscription</span><span class="btn coral">Stop runner</span></div></div>
+<div class="stats">
+<div class="stat" style="--c:var(--amber)"><small>Usage today · est.</small><b>$4.12</b><span>At API prices. Nothing charged.</span></div>
+<div class="stat" style="--c:var(--cyan)"><small>Agents working</small><b>2 / 3</b><span>Checks run one story at a time.</span></div>
+<div class="stat" style="--c:var(--violet)"><small>In queue</small><b>3</b><span>Next batch when this one is in.</span></div>
+<div class="stat" style="--c:var(--coral)"><small>Blocked</small><b>1</b><span>#41 asks a question</span></div></div>
+<div class="pnl"><h4>Plan usage <small>from Claude Code's status line</small></h4><div class="two">
+<div><span class="dim">5-hour window</span> <span class="mono" style="float:right">38% · resets 14:00</span><div class="meter" style="--c:var(--mint)"><i style="width:38%"></i></div></div>
+<div><span class="dim">This week</span> <span class="mono" style="float:right">61%</span><div class="meter" style="--c:var(--amber)"><i style="width:61%"></i></div></div></div>
+<p class="dim" style="margin:8px 0 0;font-size:11px">The runner pauses new work at 85%, the crew at 70%, and carries on when the window resets.</p></div>
+<div class="pnl"><h4>Active batch <small>batch 7 · 3 stories → one pull request</small></h4>
+<div class="row"><span class="grow">#38 Customers can save a cart for later</span><div class="stages"><span class="done">plan</span><span class="done">build</span><span class="done">checks</span><span class="now">review</span><span>combine</span></div></div>
+<div class="row"><span class="grow">#39 Order emails show the delivery window</span><div class="stages"><span class="done">plan</span><span class="now">build</span><span>checks</span><span>review</span><span>combine</span></div></div>
+<div class="row"><span class="grow">#40 Discount codes are case-insensitive</span><div class="stages"><span class="done">plan</span><span class="done">build</span><span class="done">checks</span><span class="done">review</span><span class="done">combine</span></div></div></div>
+<div class="two"><div class="pnl"><h4>From the crew <small>board</small></h4>
+<div class="row"><span class="pill violet">Steward</span><span class="grow dim">The runner stopped at the usage limit, not a code problem. Start it again?</span></div>
+<div class="row"><span class="pill violet">Base keeper</span><span class="grow dim">main builds cleanly again after #35.</span></div></div>
+<div class="pnl"><h4>Usage by day <small>estimated, at API prices</small></h4><div class="bars"><i style="height:30%"></i><i style="height:52%"></i><i style="height:18%"></i><i style="height:74%"></i><i style="height:40%"></i><i style="height:90%"></i><i style="height:35%"></i></div></div></div></div></div></div><p class="caption">The Bridge for one repo mid-batch. The sidebar lists every repo you've added; each has its own runner.</p>
+<h2>What's on it</h2><ul class="points">
+<li><b>Key numbers:</b> today's usage, agents working, stories queued and blocked, each linking to the screen that deals with it.</li>
+<li><b>Plan usage:</b> on a Claude subscription, the 5-hour and weekly windows. Dollar figures are what the work would cost at API prices; your plan is the real limit, so the runner and crew pause at the lines you set.</li>
+<li><b>Active batch:</b> each story's stage (plan, build, checks, review, fix, combine) as it happens, with logs a click away.</li>
+<li><b>Needs you:</b> blocked stories with their question, pull requests held for approval, a base branch that fails before any agent touched it (with <b>Fix with an agent</b>).</li>
+<li><b>From the crew:</b> notes from standing agents, addressed to you or to each other.</li>
+<li><b>Apps and previews:</b> run your app from main or from any pull request's branch to try it before merging.</li>
+<li><b>Environment, Release, Dependabot:</b> edit the repo's env file with values hidden, gate and deploy branches by hand, bring security updates over to your dev branch.</li></ul>
+<h2>Around it</h2><ul class="points">
+<li><b>Runs in the background.</b> <code>agent-pipeline ui</code> starts a supervisor that keeps the UI up, restarts it when the code changes, and never interrupts a runner, chat or skill run, which each have a process of their own.</li>
+<li><b>Local only.</b> The UI listens on 127.0.0.1 and every request carries a token from the page. Your code and runs stay on your machine; agents use your own Claude Code login.</li>
+<li><b>Desktop alerts</b> when a batch merges, a story blocks or a runner stops, and, if you want, <a href="../designs/discord.html">Discord</a>.</li></ul>
+<p class="note">Screens on this site are drawn for illustration, with made-up repos and stories. The <a href="https://github.com/jmoore6364/agent-pipeline#readme">README</a> is the full reference.</p>
+<div class="next"><span><a href="../">&larr; Home</a></span><span><a href="batch.html">How a batch runs &rarr;</a></span></div>
+</main></body></html>
