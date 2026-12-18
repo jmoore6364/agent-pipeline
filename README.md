@@ -2,7 +2,7 @@
 
 Label GitHub stories `agent:ready` and a pipeline of coding agents takes them from issues to one pull request, building as many of them at the same time as it can. It runs on your own computer and works on any repo that has a small config file. You merge the pull requests, unless you turn on automatic merging for a repo.
 
-The design notes behind it are in [`docs/`](docs/index.html). With the UI running, open them at http://127.0.0.1:4317/docs/ (or **Design notes** at the bottom of the menu).
+A tour of the screens and the design notes behind it are at [jmoore6364.github.io/agent-pipeline](https://jmoore6364.github.io/agent-pipeline/). The same pages are in [`docs/`](docs/index.html), and with the UI running at http://127.0.0.1:4317/docs/ (**Design notes** at the bottom of the menu).
 
 ## What happens to a batch
 

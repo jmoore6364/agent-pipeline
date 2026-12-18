@@ -1639,13 +1639,13 @@ export function startServer({ port = 4317, open = true } = {}) {
       return res.end(readFileSync(file))
     }
     if (req.method === 'GET' && (url.pathname === '/docs' || url.pathname.startsWith('/docs/'))) {
-      // The design notes in the repo's docs folder: the index and docs/designs/<name>.html, nothing else
+      // The site in the repo's docs folder: the index, designs/ and tour/ pages, and assets/ stylesheets, nothing else
       if (url.pathname === '/docs') { res.writeHead(302, { Location: '/docs/' }); return res.end() }
       const rest = url.pathname.slice('/docs/'.length)
-      const page = rest === '' ? 'index.html' : /^designs\/[a-z0-9-]+\.html$/.test(rest) ? rest : null
+      const page = rest === '' ? 'index.html' : /^(designs|tour)\/[a-z0-9-]+\.html$|^assets\/[a-z0-9-]+\.css$/.test(rest) ? rest : null
       const file = page && path.join(DOCS, page)
       if (!file || !existsSync(file)) return send(404, 'text/plain', 'Not found')
-      return send(200, 'text/html; charset=utf-8', readFileSync(file, 'utf8'))
+      return send(200, page.endsWith('.css') ? 'text/css; charset=utf-8' : 'text/html; charset=utf-8', readFileSync(file, 'utf8'))
     }
     if (!url.pathname.startsWith('/api/')) return send(404, 'text/plain', 'Not found')
     if (req.headers['x-pipeline-token'] !== TOKEN) return send(403, 'application/json', '{"error":"Reload the page."}')

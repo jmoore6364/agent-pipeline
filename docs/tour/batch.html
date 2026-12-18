@@ -1,0 +1,38 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>How a batch runs · agent-pipeline</title>
+<link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Chakra+Petch:wght@400;500;600;700&family=JetBrains+Mono:wght@400;700&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="../assets/site.css"></head><body><header class="top"><a class="brand" href="../"><i></i>agent-pipeline</a><nav>
+<a href="../tour/bridge.html">Bridge</a><a href="../tour/batch.html" class="on">How a batch runs</a><a href="../tour/approvals.html">Approvals and risk</a><a href="../tour/skills.html">Skill builder</a><a href="../tour/proposals.html">Proposals and the crew</a><a href="../tour/replays.html">Replays</a>
+<a href="../#designs">Designs</a></nav><a class="gh" href="https://github.com/jmoore6364/agent-pipeline">GitHub &rarr;</a></header><main>
+<p class="kicker">Tour · 2</p><h1>How a batch runs</h1><p class="lede">Label stories <code>agent:ready</code>. Everything queued when the runner looks becomes <b>one batch, planned together, and one pull request</b>.</p>
+<div class="flow"><span>agent:ready</span><em>&rarr;</em><span>batch plan</span><em>&rarr;</em><span>shared work</span><em>&rarr;</em><span>plan · build · checks · review · fix</span><em>&rarr;</em><span>combine</span><em>&rarr;</em><span>pull request</span></div><div class="mock"><div class="bar"><i></i><i></i><i></i><span>127.0.0.1:4317</span></div><div class="app"><div class="side"><div class="t">Agent Command</div>
+<a>01 · Bridge</a><a class="on">02 · Queue</a><a>03 · Approvals</a><a>04 · Agents</a><a>05 · Crew</a><a>06 · Skills</a><a>07 · Memory</a><a>08 · Proposals</a><a>09 · Usage</a><a>10 · Evals</a><a>11 · Runs</a><a>12 · Limits</a></div><div class="screen"><div class="head"><div><div class="where">Queue · live</div><div class="repo">example/notes-app</div></div><div class="r"><span class="pill mint">● Runner online</span><span class="pill">Subscription</span><span class="btn coral">Stop runner</span></div></div>
+<div class="pnl"><h4>Batch plan <small>read-only agent · 4 stories</small></h4>
+<div class="row"><span class="pill cyan">Shared first</span><span class="grow">A <span class="mono">tags</span> table and model, which #12 and #14 both need</span></div>
+<div class="row"><span class="pill mint">Parallel</span><span class="grow">#12 Tag a note · #13 Export a note as Markdown</span><span class="num">no shared files</span></div>
+<div class="row"><span class="pill amber">After #12</span><span class="grow">#14 Filter notes by tag</span><span class="num">builds on #12's UI</span></div>
+<div class="row"><span class="pill violet">Apart</span><span class="grow">#15 Rename the settings page</span><span class="num">edits a file #13 edits</span></div></div>
+<div class="pnl"><h4>#12 Tag a note <small>worktree story-12 · fix round 1 of 2</small></h4>
+<div class="row"><span class="chk">✓</span><span class="grow">Checks: lint, build, 214 tests</span><span class="num">real commands from the repo's config</span></div>
+<div class="row"><span class="chk">✓</span><span class="grow">Criterion: a note can have up to 10 tags</span><span class="num">notes.test.ts:88</span></div>
+<div class="row"><span class="chk">✓</span><span class="grow">Criterion: tags show as chips under the title</span><span class="num">NoteCard.tsx:41</span></div>
+<div class="row"><span class="x">✗</span><span class="grow">Criterion: removing the last tag leaves no empty chip row <span class="dim">→ sent back to the implementer</span></span></div></div></div></div></div><p class="caption">The batch planner's split, and one story's review against its acceptance criteria.</p>
+<h2>The layers</h2><ul class="points">
+<li><b>Batch plan.</b> A read-only agent splits the batch into shared work, stories that can be built side by side, and stories that must wait for another. Two stories that edit the same file are never built at the same time.</li>
+<li><b>Shared work first,</b> alone on the batch branch, checked and reviewed like any story.</li>
+<li><b>Each story in its own git worktree,</b> up to three at once: a read-only agent maps it to files and a test plan (and blocks it with a question if it needs a product decision), then an agent builds it.</li>
+<li><b>Checks are real commands</b> from the repo's config: lint, build, tests, anything else. Not the agent's opinion of its work.</li>
+<li><b>Review against each acceptance criterion</b> by a second agent that never sees the implementer's summary, so it judges the diff, not the story the implementer tells.</li>
+<li><b>Fix rounds:</b> failed checks or unmet criteria go back to the implementer, at most twice. Then the story is blocked with the reasons on the issue, and the rest of the batch carries on.</li>
+<li><b>Combine:</b> passing stories merge into the batch branch and the checks run again; a story that conflicts is rebuilt once on top of the others.</li>
+<li><b>One pull request</b> closes every story that passed, with a section for each: its criteria with evidence and the checks that ran.</li></ul>
+<h2>When things go wrong</h2><ul class="points">
+<li><b>A question:</b> the story is blocked with it as a comment. Answer on the issue and press Try again; agents read your comments.</li>
+<li><b>The base branch is broken</b> before any agent changed anything: no story is blamed, they go back in the queue, and the runner stops with the failing output and <b>Fix with an agent</b>.</li>
+<li><b>Already done:</b> a story the agent finds already in the code is labelled <code>agent:done</code>, not blocked.</li>
+<li><b>Features:</b> an issue with sub-issues is built as one batch, in rounds of ten, and closed when the last sub-story is in.</li></ul>
+<p class="note">Screens on this site are drawn for illustration, with made-up repos and stories. The <a href="https://github.com/jmoore6364/agent-pipeline#readme">README</a> is the full reference.</p>
+<div class="next"><span><a href="bridge.html">&larr; Bridge</a></span><span><a href="approvals.html">Approvals and risk &rarr;</a></span></div>
+</main></body></html>
