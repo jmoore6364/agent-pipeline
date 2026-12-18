@@ -2,6 +2,8 @@
 
 Label GitHub stories `agent:ready` and a pipeline of coding agents takes them from issues to one pull request, building as many of them at the same time as it can. It runs on your own computer and works on any repo that has a small config file. You merge the pull requests, unless you turn on automatic merging for a repo.
 
+The design notes behind it are at [jmoore6364.github.io/agent-pipeline](https://jmoore6364.github.io/agent-pipeline/) (also in `docs/`).
+
 ## What happens to a batch
 
 Everything that is queued when the runner looks is one batch (at most 10 stories), and one batch becomes one pull request.

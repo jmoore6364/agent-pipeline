@@ -1,0 +1,387 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Discord and auto-merge design</title>
+<meta name="claude:search" content="A design for an agent pipeline's command center: one crew agent messages its owner on Discord and takes replies, approvals and commands back, with a configurator for which events are sent, plain-language requests to investigate a repository in a thread, and a per-repository auto-merge rule. Dark console look with a chat mock-up, toggle tables and step diagrams. Also: notifications design, chat bot spec, merge policy.">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Chakra+Petch:wght@400;500;700&family=JetBrains+Mono:wght@400;700&display=swap">
+<style>
+:root{color-scheme:dark;--ink:#060a12;--deck:#0a111e;--panel:#0c1422;--raised:#111c30;--line:#1d2b44;--edge:#3a5380;--text:#dce8fa;--dim:#9db0cd;--amber:#ffb454;--cyan:#5cd6ff;--mint:#7ce0a8;--coral:#ff7a66;--violet:#b79cff;--blurple:#5865f2}
+*{box-sizing:border-box;min-width:0}
+html{scroll-padding-top:72px}
+body{margin:0;background:var(--ink);color:var(--text);font:17px/1.55 'Chakra Petch',system-ui,sans-serif;overflow-x:clip}
+section,header{padding:clamp(28px,4vw,56px) max(5vw,16px)}
+section:nth-of-type(odd){background:var(--deck)}
+.w{max-width:1240px;margin:0 auto}
+h1{font-size:clamp(34px,5vw,52px);line-height:1.05;margin:0 0 14px;text-wrap:balance}
+h2{font-size:clamp(26px,3.2vw,36px);line-height:1.1;margin:0 0 12px;text-wrap:balance}
+h3{font-size:18px;margin:0 0 6px}
+p{margin:0;max-width:68ch;color:var(--dim)}
+header>.w>p{color:var(--text)}
+nav{display:flex;gap:22px;margin:18px 0 0;overflow-x:auto}
+nav a{color:var(--cyan);white-space:nowrap;padding:10px 0;text-decoration:none;flex:none}
+nav a:hover{text-decoration:underline}
+code{font:.88em 'JetBrains Mono',ui-monospace,monospace;color:var(--text);overflow-wrap:anywhere}
+pre{overflow-x:auto;background:var(--ink);border:1px solid var(--line);border-radius:6px;padding:14px;margin:0;font:13.5px/1.5 'JetBrains Mono',monospace;color:var(--text)}
+:focus-visible{outline:2px solid var(--cyan);outline-offset:2px}
+.note{display:inline-block;background:var(--amber);color:#1a1203;font-weight:700;padding:6px 14px;border-radius:4px;margin:0 0 18px}
+.small{font-size:14px;color:var(--dim);margin-top:10px}
+.hero{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.15fr);gap:clamp(20px,4vw,48px);align-items:start;margin-top:26px}
+@media(max-width:860px){.hero{grid-template-columns:minmax(0,1fr)}}
+.facts{display:flex;flex-direction:column;gap:16px}
+.facts div{border-top:1px solid var(--line);padding-top:12px}
+.facts b{display:block;font-size:18px;color:var(--text)}
+/* the Discord mock-up */
+.dc{background:#313338;border-radius:10px;overflow:hidden;border:1px solid #1e1f22;font:15px/1.4 'Chakra Petch',system-ui,sans-serif;color:#dbdee1}
+.dc-top{background:#2b2d31;padding:12px 16px;border-bottom:1px solid #1e1f22;display:flex;gap:8px;align-items:center;font-weight:700}
+.dc-top span{color:#949ba4;font-weight:400}
+.dc-body{padding:14px 16px;display:flex;flex-direction:column;gap:16px}
+.msg{display:grid;grid-template-columns:40px minmax(0,1fr);gap:12px}
+.av{width:40px;height:40px;border-radius:50%;display:grid;place-items:center;font-weight:700;color:#0b0d10}
+.who{font-weight:700}.who em{font-style:normal;font-size:11px;background:var(--blurple);color:#fff;border-radius:3px;padding:1px 4px;margin-left:6px;vertical-align:2px}
+.who small{color:#949ba4;font-weight:400;margin-left:8px;font-size:12px}
+.emb{margin-top:6px;background:#2b2d31;border-left:4px solid var(--amber);border-radius:4px;padding:10px 12px;display:flex;flex-direction:column;gap:4px}
+.emb b{color:#f2f3f5}
+.btns{display:flex;gap:8px;flex-wrap:wrap;margin-top:8px}
+.btns span{padding:7px 14px;border-radius:4px;font-size:14px;font-weight:600;background:#4e5058;color:#fff}
+.btns .ok{background:#248046}.btns .no{background:#da373c}
+.reply{color:#949ba4;font-size:13px}
+.cmd{color:#c9cdfb;background:#3c4270;border-radius:3px;padding:0 4px;font-family:'JetBrains Mono',monospace;font-size:13px}
+/* tables and controls */
+.scroll{overflow-x:auto}
+table{border-collapse:collapse;width:100%;font-size:15.5px}
+th{text-align:start;font-weight:600;color:var(--dim);font-size:14px;padding:8px 10px;border-bottom:1px solid var(--edge)}
+td{padding:8px 10px;border-bottom:1px solid var(--line);vertical-align:middle}
+td small{display:block;color:var(--dim);font-size:13.5px}
+select,input[type=text],input[type=number],input[type=time]{min-height:44px;font:16px 'JetBrains Mono',monospace;background:var(--ink);color:var(--text);border:1px solid var(--edge);border-radius:4px;padding:0 10px}
+select.send{color:var(--mint)}select.digest{color:var(--cyan)}select.off{color:var(--dim)}
+.seg{display:inline-flex;border:1px solid var(--edge);border-radius:22px;overflow:hidden;flex-wrap:wrap}
+.seg button{min-height:44px;padding:0 16px;background:var(--panel);color:var(--text);border:0;font:600 14px 'Chakra Petch',sans-serif;cursor:pointer}
+.seg button[aria-pressed=true]{background:var(--amber);color:#1a1203}
+.grid2{display:grid;grid-template-columns:minmax(0,1.3fr) minmax(0,1fr);gap:clamp(18px,3vw,36px);margin-top:22px;align-items:start}
+@media(max-width:900px){.grid2{grid-template-columns:minmax(0,1fr)}}
+.card{background:var(--panel);border:1px solid var(--line);border-radius:8px;padding:18px;display:flex;flex-direction:column;gap:12px}
+.row{display:flex;flex-wrap:wrap;gap:12px 18px;align-items:end}
+label.f{display:flex;flex-direction:column;gap:6px;font-size:14px;color:var(--dim)}
+.copy{align-self:flex-start;min-height:40px;padding:0 14px;border-radius:20px;border:1px solid var(--edge);background:var(--ink);color:var(--text);font:600 14px 'Chakra Petch',sans-serif;cursor:pointer}
+/* steps */
+.steps{display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:10px;margin-top:22px;counter-reset:s}
+.steps div{background:var(--panel);border:1px solid var(--line);border-radius:6px;padding:14px;position:relative}
+.steps div b{display:block;color:var(--text);margin-bottom:4px}
+.steps div p{font-size:15px}
+.steps .gate{border-color:var(--amber)}
+.steps .stop{border-color:var(--coral)}
+/* sample pull requests against the rule */
+.prs{display:flex;flex-direction:column;gap:8px;margin-top:6px}
+.pr{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:4px 12px;background:var(--panel);border:1px solid var(--line);border-radius:6px;padding:12px 14px}
+.pr span{font-size:14px;color:var(--dim)}
+.pr b.y{color:var(--mint)}.pr b.n{color:var(--dim)}.pr b.h{color:var(--coral)}
+.agents{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:10px;margin-top:20px}
+.agents div{background:var(--panel);border:1px solid var(--line);border-radius:6px;padding:14px;display:flex;flex-direction:column;gap:8px}
+.agents .lead{border-color:var(--amber)}
+.q{display:grid;gap:14px;margin-top:20px}
+.q div{border-left:3px solid var(--violet);padding-left:14px}
+.q b{color:var(--text)}
+</style>
+</head>
+<body><div style="position:sticky;top:0;z-index:99;background:#111;color:#eee;font:13px/1.4 system-ui,sans-serif;padding:8px 14px"><a href="../" style="color:#9cf">&larr; All designs</a> &nbsp;&middot;&nbsp; A design written before this was built. Some details changed; the <a style="color:#9cf" href="https://github.com/jmoore6364/agent-pipeline#readme">README</a> describes what shipped.</div>
+<header>
+ <div class="w">
+  <span class="note">Design · decisions made, not built yet</span>
+  <h1>One agent talks to you on Discord, and pull requests that pass your rule merge themselves</h1>
+  <p>The crew keeps working through its board. One agent you choose, the messenger, turns what matters into Discord messages, and you answer there: approve, decline, reply to a question or give a command. Auto-merge is a per-repo rule the pipeline enforces; an agent never decides it.</p>
+  <nav aria-label="Sections"><a href="#talk">Two-way</a><a href="#look">Look into it</a><a href="#sends">What it sends</a><a href="#agents">Per agent</a><a href="#merge">Auto-merge</a><a href="#setup">Setup</a><a href="#safety">Safety</a><a href="#build">Build order</a></nav>
+  <div class="hero">
+   <div class="facts">
+    <div><b>One voice</b><p>Only agents you switch on can message you. By default that is the crew lead, who batches the rest.</p></div>
+    <div><b>Both ways</b><p>Buttons to approve or decline, a reply under a question goes back to the agent, and a few slash commands run the pipeline.</p></div>
+    <div><b>You choose what comes</b><p>Every kind of event is Send now, In the digest, or Off, with quiet hours and a daily cap.</p></div>
+    <div><b>Merging stays a rule</b><p>Checks pass, review approved, low risk, not held: then it merges, after a grace period in which you can hold it from Discord.</p></div>
+   </div>
+   <div class="dc" role="img" aria-label="A Discord channel where the Crew lead bot posts a morning brief, asks to approve a runner restart, warns of an auto-merge, and the owner replies">
+    <div class="dc-top"># pipeline <span>· private server</span></div>
+    <div class="dc-body">
+     <div class="msg"><div class="av" style="background:var(--amber)">CL</div><div><div class="who">Crew lead<em>BOT</em><small>Today 7:00 AM</small></div>
+      <div class="emb"><b>Morning brief</b><span>3 pull requests wait for you (notes-app #9, api #6, game #22). Plan: 41% of the week used, the queue fits. Suggest: merge api #6 first, it unblocks five stories.</span></div></div></div>
+     <div class="msg"><div class="av" style="background:var(--amber)">CL</div><div><div class="who">Crew lead<em>BOT</em><small>9:12 AM</small></div>
+      <div class="emb" style="border-color:var(--violet)"><b>Steward asks: start the site runner?</b><span>It stopped on a usage limit at 3:40 AM; the limit reset at 5:00.</span></div>
+      <div class="btns"><span class="ok">Approve</span><span class="no">Decline</span><span>Open in UI</span></div></div></div>
+     <div class="msg"><div class="av" style="background:var(--amber)">CL</div><div><div class="who">Crew lead<em>BOT</em><small>11:30 AM</small></div>
+      <div class="emb" style="border-color:var(--mint)"><b>Merging mobile #41 in 10 minutes</b><span>Low risk: 3 files in src/ui, checks passed, review approved.</span></div>
+      <div class="btns"><span>Hold</span><span>Merge now</span></div></div></div>
+     <div class="msg"><div class="av" style="background:var(--cyan)">YO</div><div><div class="who">You<small>11:34 AM</small></div>
+      <div class="reply">replying to Base keeper's question</div><div>Yes, skip the e2e folder in checks for now</div>
+      <div style="margin-top:6px"><span class="cmd">/pause api</span></div></div></div>
+    </div>
+   </div>
+  </div>
+  <p class="small">Sample messages; repo names are the ones the pipeline already looks after.</p>
+ </div>
+</header>
+
+<section id="talk">
+ <div class="w">
+  <h2>Two-way runs through a bot that only listens to you</h2>
+  <p>A webhook can only post. To read replies and button presses the pipeline runs a Discord bot: the UI server opens an outgoing connection to Discord, so nothing on your machine is exposed to the internet. The bot reads one private channel on your own server and ignores everyone but your Discord account.</p>
+  <div class="steps">
+   <div><b>Agent posts a note</b><p>To you, on the crew board, as it does now.</p></div>
+   <div><b>Messenger decides</b><p>Your settings say send now, add to the digest, or skip.</p></div>
+   <div><b>Bot sends</b><p>An embed with buttons for anything waiting on you, and a link back to the UI.</p></div>
+   <div class="gate"><b>You answer</b><p>A button, a reply under the message, or a slash command.</p></div>
+   <div><b>Back on the board</b><p>Approvals go through the same check as the UI; replies become answers the agent reads at its next wake.</p></div>
+  </div>
+  <div class="grid2">
+   <div class="card">
+    <h3>What you can do from Discord</h3>
+    <div class="scroll"><table>
+     <thead><tr><th>You</th><th>What happens</th></tr></thead>
+     <tbody>
+      <tr><td><b>Approve / Decline</b> on a crew ask</td><td>Same as Approvals in the UI: permissions are checked again, then it runs.</td></tr>
+      <tr><td><b>Reply</b> under a question or blocker</td><td>Posted to the board as your answer; that agent wakes for it.</td></tr>
+      <tr><td><b>Approve</b> a held pull request, then <b>Confirm</b></td><td>The message shows why it was held. A second press within a minute merges it; one press alone does nothing.</td></tr>
+      <tr><td><b>Hold</b> on an auto-merge warning</td><td>The pull request is labelled held and waits for you in the UI.</td></tr>
+      <tr><td><code>/status</code></td><td>Each repo: runner, queue, waiting pull requests, plan usage.</td></tr>
+      <tr><td><code>/pause</code> <code>/resume</code> repo</td><td>Stops or starts that repo's runner.</td></tr>
+      <tr><td><code>/ask</code> agent text</td><td>A note to any crew agent, as from the board.</td></tr>
+      <tr><td>Any plain message</td><td>Looked into in its own thread; see below.</td></tr>
+      <tr><td><code>/brief</code></td><td>The crew lead writes a brief now.</td></tr>
+      <tr><td><code>/quiet</code> 2h</td><td>Nothing but blockers for two hours.</td></tr>
+     </tbody>
+    </table></div>
+   </div>
+   <div class="card">
+    <h3>What it cannot do from Discord</h3>
+    <p>Change a repo's settings, switch trust levels or the auto-merge rule, or connect another Discord account. Those open the UI. Held pull requests can be approved from Discord, but only with the two-press confirm and only from your paired account; a stolen Discord session is the one real risk there, so the page keeps that switch in Limits: "Approve held changes from Discord", on.</p>
+    <p>Every button press and command lands in the evidence log with "from Discord".</p>
+   </div>
+  </div>
+ </div>
+</section>
+
+<section id="look">
+ <div class="w">
+  <h2>Ask it to look into something, in plain words</h2>
+  <p>Write in the channel as you would to a person. The messenger works out the repo, opens a thread for the request, and an agent investigates with read-only access: code, run logs, issues and pull requests. The answer comes back in the thread with its evidence, and buttons take it further.</p>
+  <div class="grid2">
+   <div class="dc" role="img" aria-label="A Discord thread: the owner asks why notes sometimes fail to save in notes-app, the bot answers with the cause and files, and offers buttons to make a story, add a proposal or open a chat">
+    <div class="dc-top"># pipeline <span>· thread: notes save fails</span></div>
+    <div class="dc-body">
+     <div class="msg"><div class="av" style="background:var(--cyan)">YO</div><div><div class="who">You<small>2:05 PM</small></div><div>look into why the notes-app notes save fails sometimes</div></div></div>
+     <div class="msg"><div class="av" style="background:var(--amber)">CL</div><div><div class="who">Crew lead<em>BOT</em><small>2:05 PM</small></div><div class="reply">Looking into it in notes-app · cap $1.00</div></div></div>
+     <div class="msg"><div class="av" style="background:var(--amber)">CL</div><div><div class="who">Crew lead<em>BOT</em><small>2:09 PM</small></div>
+      <div class="emb" style="border-color:var(--cyan)"><b>Found it: two saves race when you type fast</b><span>The modal saves on every change without cancelling the one before; an older save can finish last and fail on a stale version. Same reason its test fails only in the full run.</span><span style="font-family:'JetBrains Mono',monospace;font-size:13px;color:#949ba4">notes-modal.tsx:88 · api/notes.ts:41 · 2 runs with the failure</span></div>
+      <div class="btns"><span class="ok">Make it a story</span><span>Add as proposal</span><span>Open a chat</span></div>
+      <div class="reply" style="margin-top:6px">$0.34 · reply here to dig further</div></div></div>
+    </div>
+   </div>
+   <div class="card">
+    <h3>What each button does</h3>
+    <div class="scroll"><table>
+     <tbody>
+      <tr><td><b>Make it a story</b></td><td>A GitHub issue with the findings and acceptance criteria, labelled agent:ready, so the runner builds it.</td></tr>
+      <tr><td><b>Add as proposal</b></td><td>Into Proposals for later, marked as from Discord.</td></tr>
+      <tr><td><b>Open a chat</b></td><td>One of the pipeline's chat sessions in that repo, mirrored into this thread: it can change code in its own worktree and open a pull request, as from the UI.</td></tr>
+      <tr><td><b>Reply in the thread</b></td><td>Continues the same investigation, keeping what it already found.</td></tr>
+     </tbody>
+    </table></div>
+    <h3>Limits</h3>
+    <p>A cap per investigation ($1 by default). None start past the crew's plan-usage line: it says so, with the reset time. One runs at a time; others wait and the thread says so. If the repo is unclear it asks, with a button per repo. Request, answer and cost go in the evidence log.</p>
+   </div>
+  </div>
+  <p class="small">Sample conversation; the cause shown is illustrative.</p>
+ </div>
+</section>
+
+<section id="sends">
+ <div class="w">
+  <h2>You set what it sends, event by event</h2>
+  <p>Send now posts right away; In the digest waits for the morning brief or the next hourly round-up; Off never leaves the board. Change any row and the settings below follow.</p>
+  <div class="grid2">
+   <div class="card">
+    <div class="row">
+     <label class="f" for="messenger">Messenger
+      <select id="messenger"><option value="crew-lead">Crew lead</option><option value="steward">Steward</option><option value="triage">Triage</option></select></label>
+     <label class="f" for="digest">Digest
+      <select id="digest"><option value="morning">Morning, 7 am</option><option value="hourly">Hourly</option><option value="both">Morning and hourly</option></select></label>
+     <label class="f" for="cap">Messages a day
+      <input id="cap" type="number" min="1" max="100" value="12" style="width:110px"></label>
+    </div>
+    <div class="row">
+     <label class="f" for="qs">Quiet from<input id="qs" type="time" value="22:00"></label>
+     <label class="f" for="qe">until<input id="qe" type="time" value="07:00"></label>
+     <span class="small" style="margin:0 0 12px">Blockers still come through.</span>
+    </div>
+    <div class="scroll"><table id="events">
+     <thead><tr><th>Event</th><th>Send</th></tr></thead>
+     <tbody></tbody>
+    </table></div>
+   </div>
+   <div class="card">
+    <h3>In <code>~/.agent-pipeline/settings.json</code></h3>
+    <pre id="cfg"></pre>
+    <button type="button" class="copy" id="copyCfg">Copy</button>
+    <p class="small">The bot token is not here: it goes in <code>~/.agent-pipeline/secrets.json</code>, which the UI never sends to the page, or in <code>DISCORD_BOT_TOKEN</code>.</p>
+    <p class="small" id="tally"></p>
+   </div>
+  </div>
+ </div>
+</section>
+
+<section id="agents">
+ <div class="w">
+  <h2>Each agent has a Discord setting; one speaks</h2>
+  <p>A new line in each agent's file, <code>discord: off | via-messenger | direct</code>. Via messenger is the default: its notes to you go into the messenger's batching. Direct is for the rare agent whose news cannot wait, and still obeys quiet hours and the daily cap.</p>
+  <div class="agents" id="agentList"></div>
+ </div>
+</section>
+
+<section id="merge">
+ <div class="w">
+  <h2>Auto-merge is a rule per repo, with a grace period</h2>
+  <p>The runner checks the rule when a pull request reaches review. The crew's Merge permission becomes "Under the repo's rule", available only at trust Own it, so even an agent merges nothing the rule would not.</p>
+  <div class="steps">
+   <div><b>Checks pass</b><p>On the final commit, including the repo's CI.</p></div>
+   <div><b>Review approves</b><p>The review agent, with no open requested changes.</p></div>
+   <div class="gate"><b>Risk allows</b><p>Low only, or low and ordinary. Held is never merged.</p></div>
+   <div class="gate"><b>Grace period</b><p>"Merging in 10 minutes" goes to Discord with Hold.</p></div>
+   <div><b>Merge</b><p>Squash by default, branch deleted, evidence logged, story closed.</p></div>
+  </div>
+  <div class="grid2">
+   <div class="card">
+    <h3>Try the rule</h3>
+    <div class="seg" role="group" aria-label="Auto-merge rule" id="rule">
+     <button type="button" data-v="off" aria-pressed="false">Off</button>
+     <button type="button" data-v="low" aria-pressed="true">Low risk</button>
+     <button type="button" data-v="ordinary" aria-pressed="false">Low and ordinary</button>
+    </div>
+    <div class="prs" id="prs"></div>
+    <p class="small">Sample pull requests.</p>
+   </div>
+   <div class="card">
+    <h3>In the repo's <code>agent-pipeline.config.mjs</code></h3>
+    <pre id="mergeCfg"></pre>
+    <p>Also stops it: a failing check on the base branch, plan usage past the pause line (a merge starts new work), a story marked held, or the repo's runner paused. Off is the default for every repo.</p>
+   </div>
+  </div>
+ </div>
+</section>
+
+<section id="setup">
+ <div class="w">
+  <h2>Setup takes about five minutes, once</h2>
+  <div class="steps">
+   <div><b>Make the bot</b><p>Discord Developer Portal, New Application, Bot, copy its token.</p></div>
+   <div><b>Invite it</b><p>To a private server of your own, with send messages and slash commands.</p></div>
+   <div><b>Paste the token</b><p>In Limits, Discord. It is saved to secrets.json, never shown again.</p></div>
+   <div class="gate"><b>Pair</b><p>The UI shows a six-digit code; DM it to the bot. Now it knows your account and channel.</p></div>
+   <div><b>Test</b><p>The UI sends "Connected" and a sample brief.</p></div>
+  </div>
+  <p class="small">Pairing means nobody types an account id, and no one else's messages are ever acted on.</p>
+ </div>
+</section>
+
+<section id="safety">
+ <div class="w">
+  <h2>What keeps it safe</h2>
+  <div class="q">
+   <div><b>Two presses for held changes.</b> Approve, then Confirm within a minute, on a message that states why the change was held.</div>
+   <div><b>Only your account.</b> Messages, buttons and commands from anyone else are ignored and not logged as requests.</div>
+   <div><b>Buttons expire.</b> An Approve press checks the ask is still waiting and the agent still allowed; an old message cannot replay it.</div>
+   <div><b>No secrets out.</b> Messages carry summaries and links to the local UI, not diffs, logs or environment values.</div>
+   <div><b>Outbound only.</b> The bot connects out to Discord; no port is opened and no webhook endpoint is exposed.</div>
+   <div><b>Off switch.</b> Disconnect in Limits, or <code>agent-pipeline discord off</code>, and the token is deleted.</div>
+  </div>
+ </div>
+</section>
+
+<section id="build">
+ <div class="w">
+  <h2>Build order</h2>
+  <div class="steps">
+   <div><b>1 · Auto-merge rule</b><p>Config, the runner check, grace period, Hold, evidence, the Approvals view showing "merges at 11:40".</p></div>
+   <div><b>2 · Bot and pairing</b><p>Token, gateway connection in the UI server, pairing code, Connected test.</p></div>
+   <div><b>3 · Sending</b><p>Event settings, messenger batching, digest, quiet hours, cap.</p></div>
+   <div><b>4 · Answers</b><p>Buttons, replies to board, slash commands, look-into threads and their buttons, evidence.</p></div>
+   <div><b>5 · Per agent</b><p>The discord line in agent files and the editor.</p></div>
+  </div>
+  <h3 style="margin-top:28px">Decided</h3>
+  <div class="q">
+   <div><b>Merge method:</b> squash, set per repo.</div>
+   <div><b>Grace period:</b> 10 minutes, with Hold; 0 turns the warning off.</div>
+   <div><b>Where:</b> a private channel on your own server.</div>
+   <div><b>Held pull requests:</b> approvable from Discord with a second Confirm press, behind a switch in Limits.</div>
+  </div>
+ </div>
+</section>
+
+<script>
+{
+const EVENTS=[
+ ['blocker','Blockers','A base branch broken, a runner stopped by an error','send'],
+ ['question','Questions for you','An agent needs a decision','send'],
+ ['ask','Crew asks waiting','Approve or decline buttons','send'],
+ ['merge-warn','Auto-merge warnings','Sent at the start of the grace period, with Hold','send'],
+ ['merged','Merged','After an auto-merge','digest'],
+ ['review','Pull request ready','A story reached review and waits for you','digest'],
+ ['held','Held for you','The risk check held a change; Approve then Confirm','send'],
+ ['plan','Plan usage lines','Crossing the crew or batch pause line, and resets','send'],
+ ['brief','Morning brief','The crew lead\'s summary','send'],
+ ['look','Look-into answers','Replies in the thread you started','send'],
+ ['finding','Findings','Anything else agents note for you','digest'],
+ ['proposal','New proposals','From the scout and triage','off'],
+ ['spend','Daily usage','Spend and stories done','digest']
+];
+const AGENTS=[['crew-lead','Crew lead','messenger'],['steward','Steward','via-messenger'],['base-keeper','Base keeper','direct'],['setup-doctor','Setup doctor','via-messenger'],['triage','Triage','off']];
+const LABEL={send:'Send now',digest:'In the digest',off:'Off'};
+const $=i=>document.getElementById(i);
+const state={events:Object.fromEntries(EVENTS.map(e=>[e[0],e[3]])),agents:Object.fromEntries(AGENTS.map(a=>[a[0],a[2]])),rule:'low'};
+
+$('events').tBodies[0].innerHTML=EVENTS.map(([k,n,d])=>`<tr><td><label for="ev-${k}">${n}</label><small>${d}</small></td><td><select id="ev-${k}" data-k="${k}">${Object.entries(LABEL).map(([v,l])=>`<option value="${v}">${l}</option>`).join('')}</select></td></tr>`).join('');
+for(const s of document.querySelectorAll('#events select')){s.value=state.events[s.dataset.k];s.className=s.value;s.addEventListener('change',()=>{state.events[s.dataset.k]=s.value;s.className=s.value;render()})}
+
+function drawAgents(){
+ const m=$('messenger').value;
+ $('agentList').innerHTML=AGENTS.map(([k,n])=>{
+  if(k===m)return `<div class="lead"><b>${n}</b><span class="small" style="margin:0">The messenger: speaks for the crew.</span></div>`;
+  const v=state.agents[k]==='messenger'?'via-messenger':state.agents[k];
+  return `<div><b>${n}</b><label class="f" for="ag-${k}">Discord<select id="ag-${k}" data-k="${k}">${['off','via-messenger','direct'].map(o=>`<option value="${o}"${o===v?' selected':''}>${o==='via-messenger'?'Via the messenger':o==='direct'?'Messages you directly':'Off'}</option>`).join('')}</select></label></div>`}).join('');
+ for(const s of document.querySelectorAll('#agentList select'))s.addEventListener('change',()=>{state.agents[s.dataset.k]=s.value;render()});
+}
+
+const PRS=[
+ ['mobile #41 · Fix the cart badge count','low','3 files in src/ui, checks passed, review approved'],
+ ['notes-app #9 · Tier limits on sheet uploads','ordinary','12 files, checks passed, review approved'],
+ ['api #6 · Make the base branch build','held','Changes dependencies and the Stripe setup'],
+ ['shop #18 · Add lesson filters','low','Checks still running']
+];
+function drawPrs(){
+ const r=state.rule;
+ $('prs').innerHTML=PRS.map(([t,risk,why])=>{
+  const pending=/running/.test(why);
+  const ok=!pending&&risk!=='held'&&(r==='ordinary'?risk!=='held':r==='low'&&risk==='low');
+  const [cls,txt]=risk==='held'?['h','Held: waits for you']:pending?['n','Waits for checks']:ok?['y','Merges after grace']:['n','Waits for you'];
+  return `<div class="pr"><div><b style="color:var(--text)">${t}</b><span style="display:block">${risk} risk · ${why}</span></div><b class="${cls}">${txt}</b></div>`}).join('');
+ $('mergeCfg').textContent=`autoMerge: ${r==='off'?'false':`{
+  upTo: '${r}',          // 'low' or 'ordinary'; held never merges
+  graceMinutes: 10,      // warn on Discord with Hold first
+  method: 'squash',
+  deleteBranch: true
+}`}`;
+}
+for(const b of document.querySelectorAll('#rule button'))b.addEventListener('click',()=>{state.rule=b.dataset.v;for(const x of document.querySelectorAll('#rule button'))x.setAttribute('aria-pressed',String(x===b));drawPrs()});
+
+function render(){
+ const by=v=>Object.keys(state.events).filter(k=>state.events[k]===v);
+ const cfg={discord:{enabled:true,messenger:$('messenger').value,channel:'paired',digest:$('digest').value,maxPerDay:Number($('cap').value)||12,quiet:{from:$('qs').value,until:$('qe').value,except:['blocker']},send:by('send'),digest_only:by('digest'),off:by('off')}};
+ $('cfg').textContent=JSON.stringify(cfg,null,2);
+ $('tally').textContent=`${by('send').length} kinds sent at once, ${by('digest').length} in the digest, ${by('off').length} off. Agents messaging directly: ${AGENTS.filter(a=>a[0]!==$('messenger').value&&state.agents[a[0]]==='direct').map(a=>a[1]).join(', ')||'none'}.`;
+}
+for(const i of ['messenger','digest','cap','qs','qe'])$(i).addEventListener('input',()=>{if(i==='messenger')drawAgents();render()});
+$('copyCfg').addEventListener('click',async e=>{try{await navigator.clipboard.writeText($('cfg').textContent);e.target.textContent='Copied'}catch{e.target.textContent='Copy blocked: select the text'}setTimeout(()=>e.target.textContent='Copy',2000)});
+drawAgents();drawPrs();render();
+}
+</script>
+<script type="module">const h=self.claude?.hot,$=i=>document.getElementById(i),v=e=>/checkbox|radio/.test(e.type)?e.checked:e.value,was={},t={},L=new Promise(r=>addEventListener('DOMContentLoaded',r)).then(()=>document.querySelectorAll('input,textarea,select').forEach(e=>{if(/^[cr]|-o/.test(e.type)||!/[^a-z](file|select-m.*|pass(wd|words?|code|phrase|port)?|pwd|[a-z]*(secret|token)|(api|private)[\W_]*keys?|cc(n.*)?|(credit|debit)?card(n.*)?|cv[vc]|security[\W_]*(code|num.*)|ssn|iban|pin(code)?|t?otp|(account|routing)[\W_]*n(um(ber)?|o)|one-time)[^a-z]/i.test(['',e.type,e.id,e.name,e.autocomplete,e.ariaLabel,e.placeholder,e.labels?.[0]?.textContent,''].join().replace(/[A-Z]+/g,c=>' '+c)))was[e.id]=v(e)}));let n=0;for(const x of['keydown','pointerdown'])addEventListener(x,e=>e.isTrusted&&(n=0),true);addEventListener('input',e=>{t[e.target.id]=1;h?.snapshot(()=>({_:Object.keys(t).filter(i=>i in was&&$(i)).map(i=>[i,was[i],v($(i))]),n:n+1}))},true);h?.ready(async d=>{await L;if((n=d.n|0)<9)d._?.forEach(([i,a,b])=>{const e=$(i),c=e&&v(e);if(e&&was[i]===a&&c!==b)if(b===!!b)e.click();else if(e.value=b,e.value!==b)e.value=c;else for(const x of['input','change'])e.dispatchEvent(new Event(x,{bubbles:true}))})})</script>
+</body>
+</html>

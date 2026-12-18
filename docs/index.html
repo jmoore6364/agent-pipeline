@@ -1,0 +1,13 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Agent pipeline designs</title>
+<style>body{font:16px/1.55 system-ui,sans-serif;max-width:720px;margin:48px auto;padding:0 20px;color:#1a1a1a}
+a{color:#0b5cad}h1{font-size:28px;margin-bottom:4px}ul{list-style:none;padding:0}li{margin:22px 0}li a{font-size:19px;font-weight:600}li p{margin:4px 0 0;color:#555}
+@media (prefers-color-scheme:dark){body{background:#121212;color:#e8e8e8}a{color:#8ab8ff}li p{color:#aaa}}</style></head>
+<body><h1>Agent pipeline designs</h1>
+<p>The design notes behind <a href="https://github.com/jmoore6364/agent-pipeline">agent-pipeline</a>, which turns GitHub stories into reviewed pull requests with Claude Code agents. Each was written before the feature was built, so details differ; the README is the reference for what shipped.</p>
+<ul>
+<li><a href="designs/pipeline.html">Agent pipeline</a><p>The pipeline itself: stories in, reviewed pull requests out, and the Agent Command screens.</p></li>
+<li><a href="designs/crew.html">Agent crew</a><p>Standing agents that watch your repos, the board they write to, the trust ladder and plan-usage limits.</p></li>
+<li><a href="designs/discord.html">Discord and auto-merge</a><p>One agent that talks to you on Discord, approving from there, auto-merge with a grace period, and asking it to look into something.</p></li>
+</ul></body></html>
