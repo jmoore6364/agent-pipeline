@@ -2,7 +2,16 @@
 
 Label GitHub stories `agent:ready` and a pipeline of coding agents takes them from issues to one pull request, building as many of them at the same time as it can. It runs on your own computer and works on any repo that has a small config file. You merge the pull requests, unless you turn on automatic merging for a repo.
 
-A tour of the screens and the design notes behind it are at [jmoore6364.github.io/agent-pipeline](https://jmoore6364.github.io/agent-pipeline/). The same pages are in [`docs/`](docs/index.html), and with the UI running at http://127.0.0.1:4317/docs/ (**Design notes** at the bottom of the menu).
+**See it: [jmoore6364.github.io/agent-pipeline](https://jmoore6364.github.io/agent-pipeline/)**, a tour of the screens:
+
+- [The Bridge](https://jmoore6364.github.io/agent-pipeline/tour/bridge.html): what is running, what needs you, usage and plan
+- [How a batch runs](https://jmoore6364.github.io/agent-pipeline/tour/batch.html): planned together, built in parallel, checked, reviewed against each criterion
+- [Approvals and risk](https://jmoore6364.github.io/agent-pipeline/tour/approvals.html): held pull requests, auto-merge with a warning, the evidence log
+- [Skill builder](https://jmoore6364.github.io/agent-pipeline/tour/skills.html): an agent drafts a skill from your code or a past run
+- [Proposals and the crew](https://jmoore6364.github.io/agent-pipeline/tour/proposals.html): agents suggest stories; standing agents watch your repos
+- [Replays](https://jmoore6364.github.io/agent-pipeline/tour/replays.html): try a new model or prompt on stories you already shipped
+
+The site also has the design notes. The same pages are in [`docs/`](docs/index.html), and with the UI running at http://127.0.0.1:4317/docs/ (**Design notes** at the bottom of the menu).
 
 ## What happens to a batch
 
