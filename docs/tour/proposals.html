@@ -14,7 +14,7 @@
 <div class="row"><span class="pill violet">Reviewer</span><span class="grow"><b>The Refund button does nothing on mobile</b><br><span class="dim">Noticed while reviewing #38: the handler is only bound on wide screens.</span></span><span class="btn mint">Approve and queue</span><span class="btn">Approve</span><span class="btn">Dismiss</span></div></div>
 <div class="pnl"><h4>Crew <small>standing agents · trust ladder</small></h4>
 <div class="row"><span class="pill violet">Steward</span><span class="grow dim">Watches runners and story labels; puts left-behind stories back</span><span class="pill mint">Act</span></div>
-<div class="row"><span class="pill violet">Base keeper</span><span class="grow dim">Wakes when the base branch fails; says what broke and proposes the fix</span><span class="pill amber">Suggest</span></div>
+<div class="row"><span class="pill violet">Base keeper</span><span class="grow dim">Wakes when the base branch fails; fixes it on a branch, and the pipeline checks the fix before a pull request opens</span><span class="pill mint">Act</span></div>
 <div class="row"><span class="pill violet">Crew lead</span><span class="grow dim">Morning brief across repos; the one that messages you</span><span class="pill">Watch</span></div></div></div></div></div><p class="caption">Proposals from the scout and from a reviewer, and the crew with each agent's level of trust.</p>
 <h2>Proposals</h2><ul class="points">
 <li><b>Where they come from:</b> reviewers note problems beyond the story they check (a bug next door, a dead control, missing tests), and a read-only scout looks over the repo when the queue is empty, on a schedule and within a cap.</li>
@@ -23,7 +23,7 @@
 <li><b>Memory:</b> what agents learn about a repo (how to run it, what tripped them up) is kept and recalled in later runs.</li></ul>
 <h2>The crew</h2><ul class="points">
 <li><b>Standing agents</b> defined in plain files, from templates like Steward, Base keeper, Setup doctor, Triage and Crew lead: what wakes them (a stopped runner, a failing base, new proposals, a schedule, a note addressed to them), which repos they watch, what they may do, and what they must ask first.</li>
-<li><b>A trust ladder:</b> <i>watch</i> (notes only), <i>suggest</i> (every action waits in Approvals), <i>act</i> (allowed actions happen, ask-first ones wait). Every new agent starts at watch. Changing config always asks; merging is never theirs.</li>
+<li><b>A trust ladder:</b> <i>watch</i> (notes only), <i>suggest</i> (every action waits in Approvals), <i>act</i> (allowed actions happen, ask-first ones wait), <i>own</i> (as act, and a base-branch fix it opens merges once its checks pass). Every new agent starts at watch. Changing config always asks; merging anything else is never theirs.</li>
 <li><b>A board</b> where they leave notes for you and each other, with daily caps and expiry so it doesn't fill up.</li>
 <li><b>Limited by your plan:</b> the crew pauses at its own plan-usage line, below the runner's.</li>
 <li><b>One voice on Discord</b> if you want: pick the agent that messages you, approve held pull requests from there, or ask it to look into something in a repo. See the <a href="../designs/discord.html">Discord design</a>.</li></ul>
