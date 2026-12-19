@@ -13,7 +13,7 @@ import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSyn
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { appsOf } from './apps.mjs'
-import { HOME, agentEnv, gh, isWindows, killTree, loadRepoConfig, must, pidAlive, record, repos, run, settings, spawnUnlinked } from './core.mjs'
+import { HOME, agentEnv, baseBranch, gh, isWindows, killTree, loadRepoConfig, must, pidAlive, record, repos, run, settings, spawnUnlinked } from './core.mjs'
 import { addMessage, createSession, getSession, listMessages, updateSession } from './db.mjs'
 
 export const MODES = ['plan', 'code']
@@ -91,7 +91,7 @@ async function worktreeFor(session, repo, cfg) {
   if (session.worktree && existsSync(session.worktree)) return session.worktree
   const root = path.resolve(repo.path, cfg.worktreeRoot || `../${path.basename(repo.path)}-agents`)
   const dir = path.join(root, `chat-${session.id}`)
-  const base = cfg.baseBranch || gh(repo.path, ['repo', 'view', '--json', 'defaultBranchRef', '-q', '.defaultBranchRef.name'])
+  const base = baseBranch(repo, cfg)
   run('git', ['fetch', 'origin', base], { cwd: repo.path })
   must('git', ['worktree', 'add', '-B', `chat/${session.id}`, dir, `origin/${base}`], { cwd: repo.path })
   await updateSession(session.id, { worktree: dir })
@@ -427,7 +427,7 @@ export async function runChat(sessionId, mode) {
   }
 }
 
-const baseOf = (repo, cfg) => cfg.baseBranch || gh(repo.path, ['repo', 'view', '--json', 'defaultBranchRef', '-q', '.defaultBranchRef.name'])
+const baseOf = (repo, cfg) => baseBranch(repo, cfg)
 
 /** The open pull request of a chat's branch, or null. */
 export function chatPullRequest(session) {

@@ -211,7 +211,7 @@ release: {
 | `agentCommands` | Shell commands the implementing agent may run. Everything else is denied |
 | `box` | Run setup, checks and agent commands in a Docker container. See [Boxes](#boxes-run-the-code-in-a-container) |
 | `rules` | House rules added to every agent's instructions |
-| `worktreeRoot`, `baseBranch`, `model` | Overrides for where worktrees go, the branch to build from, and the model |
+| `worktreeRoot`, `baseBranch`, `model` | Overrides for where worktrees go, the branch to build from, and the model. `baseBranch` can also be picked in the UI; see [Limits](#limits) |
 | `models` | `{ plan, implement, review }`: a model for each kind of stage, in place of `model` |
 | `mergeMethod` | `squash` (default), `merge` or `rebase`, for the Merge button and for `autoMerge` |
 | `autoMerge` | `'low'`: low-risk pull requests merge by themselves; `true`: low and normal ones. Held ones never do. Off by default |
@@ -312,6 +312,8 @@ Set in the UI, shared by all repos, and kept in `~/.agent-pipeline/settings.json
 A story waiting for a higher cap holds no agent, so the rest of the batch carries on, but the batch's pull request waits for it. The Bridge shows it with the two caps to raise, and a "Give up on it" button that blocks the story instead.
 
 Amounts are the CLI's estimate of usage at API prices. By default the agents run on your Claude subscription login: the runner removes `ANTHROPIC_API_KEY` from their environment, because the CLI would otherwise prefer the key. On a subscription nothing is charged, so the two daily caps do not apply and the plan's own usage limit is the stop.
+
+**Branches.** Under the limits, each repo has a base branch: GitHub's default unless you pick another, such as `dev`. Stories, chats and base fixes start from it, and their pull requests target it. The choice is kept with the repo in `~/.agent-pipeline/repos.json` and takes effect from the next story. A `baseBranch` in the repo's config wins over it, and the UI then shows it locked.
 
 Each repo has its own runner, so repos are worked on side by side. A batch, and so a pull request, never spans two repos.
 

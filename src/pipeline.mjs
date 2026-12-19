@@ -48,7 +48,7 @@ import path from 'node:path'
 import {
   HELD_LABEL, HOME, LABEL, MERGE_METHODS, MIN_STAGE_BUDGET, PIPELINE_BRANCH, BUG_CRITERIA, acceptanceCriteria, addRepo, agentEnv, dailyStop,
   ensureLabels, ensureServices, gh, killChildren, killTree, loadRepoConfig, mergePr, must, pidAlive, readJson, record, repoPaths, repos, run, runAsync, setLabel,
-  settings, spentToday, storyCriteria, subStoryNumbers, tail, takeSlot, writeJson
+  settings, spentToday, storyCriteria, subStoryNumbers, tail, takeSlot, writeJson, baseBranch
 } from './core.mjs'
 import { addEvidence } from './evidence.mjs'
 import { parseResetTime, planStop } from './plan-usage.mjs'
@@ -1799,6 +1799,18 @@ function ineligible(issue) {
 }
 
 /**
+ * The base branch now: it can change while the runner is going, in the config
+ * or in Limits → Branches. `fallback` if GitHub cannot be asked.
+ */
+function currentBase(fallback) {
+  try {
+    return baseBranch(repo, repo.cfg)
+  } catch {
+    return fallback
+  }
+}
+
+/**
  * Takes a set of stories to one pull request. `feature` is set when they are
  * the sub-stories of a queued feature (see featureBatch).
  * Returns { merged, blocked, halt } where halt is the Halt that stopped it, if any.
@@ -1806,6 +1818,9 @@ function ineligible(issue) {
 async function runBatch(issues, base, feature = null) {
   halt = null
   await reloadConfig()
+  const picked = currentBase(base)
+  if (picked !== base) log(`base branch: ${picked} (was ${base})`)
+  base = picked
   const batch = {
     stamp: new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19),
     base,
@@ -2696,7 +2711,7 @@ async function openRepo(dir) {
   }
   mkdirSync(repo.paths.dir, { recursive: true })
   repo.me = gh(repo.dir, ['api', 'user', '-q', '.login'])
-  return cfg.baseBranch || gh(repo.dir, ['repo', 'view', '--json', 'defaultBranchRef', '-q', '.defaultBranchRef.name'])
+  return baseBranch(repo, cfg)
 }
 
 /**
@@ -3090,7 +3105,7 @@ export async function runRepo(dir, { once = false, issue: single, dryRun = false
     // Nothing to build: a good time to look for what to build next.
     if (queue.length === 0 && !once && !halt && scoutDue()) {
       try {
-        await runScout(base)
+        await runScout(currentBase(base))
       } catch (error) {
         log(firstLine(error.message))
         if (error === halt) return
