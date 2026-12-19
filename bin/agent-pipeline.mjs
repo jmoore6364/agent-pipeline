@@ -17,6 +17,9 @@ const HELP = `agent-pipeline: label a GitHub story and agents take it from issue
         --issue <n>                             run one story, labelled or not
         --dry-run                               show what would be picked up
   agent-pipeline scout [--repo <dir>]           look over the repo for proposals now
+  agent-pipeline verify-base --ref <commit> --out <dir> [--repo <dir>]
+                                                run the repo's setup and checks on a commit, as a batch's
+                                                baseline would; for a fix to a broken base branch
   agent-pipeline replay --issues 12,14 [--model <id>] [--instructions <text>] [--repo <dir>]
                                                 build past stories again with another model or instructions, and score them
   agent-pipeline crew [list | run <agent> [--dry-run] | board]
@@ -85,6 +88,11 @@ try {
     const { runRepo } = await import('../src/pipeline.mjs')
     await runRepo(repoDir, { once: flag('--once'), issue: option('--issue'), dryRun: flag('--dry-run') })
     process.exit(0)
+  } else if (command === 'verify-base') {
+    const { verifyBase } = await import('../src/pipeline.mjs')
+    const result = await verifyBase(repoDir, { ref: option('--ref'), out: path.resolve(option('--out') || '.') })
+    console.log(result.why)
+    process.exit(result.ok ? 0 : 1)
   } else if (command === 'replay') {
     const { replayRepo } = await import('../src/pipeline.mjs')
     const issues = String(option('--issues') || '').split(',').map(Number).filter((n) => n > 0)

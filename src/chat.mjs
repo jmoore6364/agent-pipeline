@@ -443,7 +443,28 @@ export function chatPullRequest(session) {
  * pull request into the base branch. A chat that has one already gets the new
  * changes pushed to it. Resolves to { number, url, updated }.
  */
-export async function openPullRequest(sessionId, title) {
+export async function openPullRequest(sessionId, title, { intro = '' } = {}) {
+  const { session, repo, base, dir, branch, subject } = await commitChat(sessionId, title)
+  must('git', ['push', '-u', 'origin', `HEAD:refs/heads/${branch}`], { cwd: dir })
+
+  const existing = chatPullRequest(session)
+  if (existing) return { number: existing.number, url: existing.url, updated: true }
+  const body = [
+    intro || `Changes made by an agent in chat ${session.id} ("${session.title}") of the agent pipeline.`,
+    '',
+    'Files changed:',
+    ...run('git', ['diff', '--name-only', `origin/${base}...HEAD`], { cwd: dir }).stdout.trim().split('\n').filter(Boolean).map((f) => `- \`${f}\``)
+  ].join('\n')
+  const url = gh(repo.path, ['pr', 'create', '--base', base, '--head', branch, '--title', subject, '--body', body]).trim().split('\n').pop()
+  return { number: Number(url.match(/\/pull\/(\d+)/)?.[1]) || null, url, updated: false }
+}
+
+/**
+ * Commits what the chat's agent changed, on its own branch, without pushing.
+ * Resolves to what opening a pull request needs, with the commit as `sha`.
+ * Throws when the chat changed nothing.
+ */
+export async function commitChat(sessionId, title) {
   const session = await getSession(Number(sessionId))
   if (!session) throw new Error('That chat no longer exists.')
   if (isRunning(session.id)) throw new Error('The agent is still working. Wait for it, or stop it.')
@@ -465,18 +486,8 @@ export async function openPullRequest(sessionId, title) {
   run('git', ['fetch', 'origin', base], { cwd: dir })
   const ahead = Number(run('git', ['rev-list', '--count', `origin/${base}..HEAD`], { cwd: dir }).stdout.trim() || 0)
   if (!ahead) throw new Error('Nothing has changed in this chat yet, so there is nothing to open a pull request for.')
-  must('git', ['push', '-u', 'origin', `HEAD:refs/heads/${branch}`], { cwd: dir })
-
-  const existing = chatPullRequest(session)
-  if (existing) return { number: existing.number, url: existing.url, updated: true }
-  const body = [
-    `Changes made by an agent in chat ${session.id} ("${session.title}") of the agent pipeline.`,
-    '',
-    'Files changed:',
-    ...run('git', ['diff', '--name-only', `origin/${base}...HEAD`], { cwd: dir }).stdout.trim().split('\n').filter(Boolean).map((f) => `- \`${f}\``)
-  ].join('\n')
-  const url = gh(repo.path, ['pr', 'create', '--base', base, '--head', branch, '--title', subject, '--body', body]).trim().split('\n').pop()
-  return { number: Number(url.match(/\/pull\/(\d+)/)?.[1]) || null, url, updated: false }
+  const sha = run('git', ['rev-parse', 'HEAD'], { cwd: dir }).stdout.trim()
+  return { session, repo, cfg, base, dir, branch, subject, sha }
 }
 
 /** Removes a chat's worktree and branch, if it made one. */

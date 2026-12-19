@@ -124,12 +124,15 @@ const checkLock = (task) =>
     }
   })
 
+// A base check writes its own log, not the runner's, which the crew watches.
+let logFile = null
+
 function log(...parts) {
   const now = new Date().toLocaleString('sv') // local time, as 2026-01-31 14:05:09
   const line = `${now.slice(11)} ${parts.join(' ')}`
   console.log(line)
   try {
-    appendFileSync(repo.paths.log, `${now.slice(0, 10)} ${line}\n`)
+    appendFileSync(logFile || repo.paths.log, `${now.slice(0, 10)} ${line}\n`)
   } catch {
     // the log is a convenience; never fail a run over it
   }
@@ -921,8 +924,8 @@ async function services(ctx) {
     if (boxOf(ctx)) await needDocker()
     await ensureServices(repo.cfg, ctx.worktree || repo.dir, (line) => log(`${ctx.label} ${line}`))
   } catch (error) {
-    // A preview only fails; the runner's alert is for the runner.
-    if (ctx.preview) throw error
+    // A preview or a fix being checked only fails; the runner's alert is for the runner.
+    if (ctx.preview || ctx.verifying) throw error
     recordSetupFailure({ kind: 'service', title: firstLine(error.message), output: error.message })
     throw new Halt(`A service the repo needs is down: ${firstLine(error.message)}`)
   }
@@ -1042,9 +1045,19 @@ async function baseline(ctx) {
     if (result.ok || check.noNewFindings) continue
     failed.add(check.name)
     if (check.skipIfFailingOnBase) continue
+    // Kept for the Bridge's alert and its Fix with an agent button, and for the crew's Base keeper.
+    recordSetupFailure({
+      kind: 'check',
+      base: ctx.batch.base,
+      check: check.name,
+      command: typeof check.run === 'string' ? check.run : '',
+      title: `"${check.name}" fails on ${ctx.batch.base}`,
+      output: tail(result.out, 80),
+      runDir: ctx.runDir
+    })
     throw new Halt(
       `The base branch \`${ctx.batch.base}\` fails "${check.name}" before any agent has changed anything, so no story ` +
-        `could pass. Fix the base branch, then start the runner again. The output is in ${ctx.runDir}.\n\n` +
+        `could pass. Fix the base branch (Fix with an agent on the Bridge), then start the runner again. The output is in ${ctx.runDir}.\n\n` +
         `\`\`\`\n${tail(result.out, 40)}\n\`\`\``
     )
   }
@@ -2857,6 +2870,67 @@ export async function scoutRepo(dir) {
   process.on('SIGTERM', () => process.exit(143))
   log('scout: looking over the repo for proposals')
   await runScout(base)
+}
+
+/**
+ * Checks a fix for a broken base branch the way a batch would: a fresh worktree
+ * of `ref`, the repo's setup, then every check that must pass on the base. Writes
+ * { ok, failed, why, at } to `out`/result.json, with each check's log beside it,
+ * so the agent's word that it passes is not what the fix is judged by.
+ */
+export async function verifyBase(dir, { ref, out }) {
+  standalone = true
+  await openRepo(dir)
+  if (!ref) throw new Error('Name the commit to check: --ref <sha>')
+  mkdirSync(out, { recursive: true })
+  logFile = path.join(out, 'base-check.log')
+  const ctx = {
+    key: 'base-check',
+    label: 'base check',
+    issue: { number: 0, title: 'base check' },
+    worktree: path.join(repo.worktreeRoot, 'base-check'),
+    runDir: out,
+    verifying: true
+  }
+  const result = { ok: false, failed: [], why: '', ref, at: '' }
+  process.on('exit', () => {
+    killChildren()
+    killBoxes()
+  })
+  try {
+    await gitLock(() => {
+      mkdirSync(repo.worktreeRoot, { recursive: true })
+      removeWorktree(ctx.worktree)
+      git(['worktree', 'add', '--detach', ctx.worktree, ref])
+    })
+    copyEnv(ctx)
+    await setup(ctx)
+    const failed = new Set()
+    for (const check of repo.cfg.checks) {
+      if (check.needs && failed.has(check.needs)) continue
+      log(`base check: ${check.name}`)
+      const r = await runCheck(ctx, check, 'base-check')
+      // The same rule as the baseline: these may fail on the base without stopping a batch.
+      if (r.ok || check.noNewFindings || check.skipIfFailingOnBase) continue
+      failed.add(check.name)
+      result.failed.push(check.name)
+      writeFileSync(path.join(out, `failed-${check.name.replace(/[^A-Za-z0-9]+/g, '-')}.txt`), tail(r.out, 80))
+    }
+    result.ok = result.failed.length === 0
+    result.why = result.ok ? 'Setup and every check pass.' : `Still failing: ${result.failed.join(', ')}.`
+  } catch (error) {
+    result.why = error instanceof SetupFailed ? `Setup fails: \`${error.command}\`` : firstLine(error.message)
+    writeFileSync(path.join(out, 'failed-setup.txt'), String(error.out || error.message).slice(-8000))
+  } finally {
+    result.at = new Date().toISOString()
+    writeFileSync(path.join(out, 'result.json'), JSON.stringify(result, null, 2))
+    try {
+      if (existsSync(ctx.worktree)) dropWorktreeScratch({ name: repo.name, path: repo.dir }, repo.cfg, ctx.worktree)
+    } catch {}
+    await gitLock(() => removeWorktree(ctx.worktree)).catch(() => {})
+  }
+  log(`base check of ${String(ref).slice(0, 8)}: ${result.why}`)
+  return result
 }
 
 export async function runRepo(dir, { once = false, issue: single, dryRun = false } = {}) {

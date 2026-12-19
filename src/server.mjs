@@ -21,6 +21,7 @@ import { closePull, dependabotOverview, storyFor } from './dependabot.mjs'
 import { deleteSession, getSession, listMessages, listSessions } from './db.mjs'
 import { approvalsFor, evidenceState, noteEvidence } from './approvals.mjs'
 import { autoMergeTick, holdMerge, mergeSoon, plannedMerge, reasonText } from './automerge.mjs'
+import { baseFix, fixPrompt, startBaseFix } from './basefix.mjs'
 import { clearStaleRun, closeNote, crewSummary, crewTick, decidePending, deleteAgent, eventsBetween, getAgent, listAgents, observe, onCrewEvent, postNote, runAgent, saveAgent, seedCrew } from './crew.mjs'
 import { discordStatus, forgetToken, openThread, refreshCommands, saveToken, say, sendTest, sendTo, startDiscord, startPairing, stopDiscord } from './discord.mjs'
 import { answerMessage, chatOpening, costText, lookCap, guessRepo, lookById, lookByThread, lookRunning, lookToProposal, lookToStory, newLook, runLook, setLook } from './look.mjs'
@@ -599,27 +600,7 @@ async function fixSetup(repo) {
   const failure = readJson(path.join(repoPaths(repo.name).dir, 'setup-failure.json'), null)
   if (!failure) throw new Error('Nothing is failing: the last batch set up fine.')
   const cfg = await loadRepoConfig(repo.path)
-  const text =
-    failure.kind === 'service'
-      ? [
-          `A service this repo needs is down, so the agent pipeline stopped: ${failure.title}`,
-          '',
-          `\`\`\`\n${plainText(failure.output).slice(-4000)}\n\`\`\``,
-          '',
-          `The config's services: ${JSON.stringify(cfg.services || [])}.`,
-          'Find out why it is down and get it running (you may check and start Docker containers). If the fix is outside what you may do, say exactly what the owner should do.'
-        ].join('\n')
-      : [
-          `Setup fails on the base branch ${failure.base}: \`${failure.command}\``,
-          '',
-          'The agent pipeline runs these setup steps in a fresh worktree of the base branch before any story starts, and this one failed three times, so every queued story was put back and the runner stopped:',
-          (cfg.setup || []).filter((c) => typeof c === 'string').map((c) => `- \`${c}\``).join('\n'),
-          '',
-          `Its output:\n\`\`\`\n${plainText(failure.output).slice(-6000)}\n\`\`\``,
-          '',
-          'Your worktree starts from the same base branch. Run the setup steps there, find the cause and fix it in the repo (a lockfile out of step with package.json, a migration, a missing dependency), and run them again until they all pass. Then say what you changed: the owner opens a pull request with Open PR, merges it, and starts the runner.'
-        ].join('\n')
-  return { session: await startChat({ sessionId: null, repoName: repo.name, mode: 'code', text }) }
+  return { session: await startChat({ sessionId: null, repoName: repo.name, mode: 'code', text: fixPrompt(failure, cfg) }) }
 }
 
 async function previewAction(body) {
@@ -903,6 +884,7 @@ function state() {
         status: pid ? readJson(paths.status, {}) : null,
         // What stopped the runner before any agent started: setup failing on the base branch, or a service down.
         setupFailure: readJson(path.join(paths.dir, 'setup-failure.json'), null),
+        baseFix: baseFix(repo.name),
         release: releaseState(repo.name, releaseConfigs.get(repo.name)),
         log: existsSync(paths.log) ? tail(readFileSync(paths.log, 'utf8').slice(-40_000), 60) : '',
         issues,
@@ -1211,7 +1193,19 @@ async function discordAction(body) {
 // What crew agents may ask the server to do for them, once their permissions allow it.
 const crewHooks = {
   startRunner: (name) => startRunner(findRepo(name)),
-  stopRunner: (name) => stopRunner(findRepo(name))
+  stopRunner: (name) => stopRunner(findRepo(name)),
+  // A fix of a broken base branch: started here, it runs on and reports on the board.
+  fixBase: (name, agent) =>
+    startBaseFix(findRepo(name), agent, {
+      chat: (message) => sendMessage(message, (event) => broadcast('chat', event)),
+      merge: async (repoName, number, by) => {
+        const repo = findRepo(repoName)
+        await loadIssues(repo, issuesFor(repo)) // the new pull request is in the list it merges from
+        return (await mergePull(repo, Number(number), by)).how
+      },
+      startRunner: (repoName) => startRunner(findRepo(repoName)),
+      note: ({ kind = 'finding', says, evidence = [] }) => postNote({ from: agent.id, to: 'you', kind, repo: name, says, evidence })
+    })
 }
 
 async function crewAction(body) {
