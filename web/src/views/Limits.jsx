@@ -1,6 +1,7 @@
 import { useState } from 'react'
 import { post } from '../api.js'
 import { modelName } from '../lib.js'
+import BranchesPanel from '../BranchesPanel.jsx'
 import DiscordPanel from '../DiscordPanel.jsx'
 import PlanGauge from '../PlanGauge.jsx'
 import { Button, Field, ModelSelect, Panel, inputClass } from '../ui.jsx'
@@ -94,6 +95,7 @@ export default function Limits({ state, fail, toast }) {
         {saving ? 'Saving…' : 'Save limits'}
       </Button>
     </form>
+    <BranchesPanel state={state} fail={fail} toast={toast} />
     <DiscordPanel state={state} fail={fail} toast={toast} />
     </>
   )

@@ -520,8 +520,10 @@ export function addRepo(dir) {
   if (!top.ok) throw new Error(`${dir} is not a git repository.`)
   const repoDir = path.resolve(top.stdout.trim())
   const name = must('gh', ['repo', 'view', '--json', 'nameWithOwner', '-q', '.nameWithOwner'], { cwd: repoDir })
+  const old = repos().find((r) => r.name === name)
   const list = repos().filter((r) => r.name !== name)
-  list.push({ name, path: repoDir })
+  // Adding a repo again keeps what was chosen for it, such as its base branch.
+  list.push({ ...old, name, path: repoDir })
   writeJson(REPOS_FILE, list)
   return { name, path: repoDir }
 }
@@ -631,6 +633,62 @@ export async function ghAsync(repoDir, ghArgs, opts) {
   const result = await runAsync('gh', ghArgs, { cwd: repoDir, ...opts })
   if (!result.ok) throw new Error(`gh ${ghArgs.join(' ')} failed:\n${tail(result.out)}`)
   return result.stdout.trim()
+}
+
+const BRANCH_NAME = /^(?!-)(?!.*\.\.)[A-Za-z0-9._/-]+$/
+
+/** Picks the base branch for a repo, as Limits → Branches does. An empty branch means GitHub's default. */
+export function setRepoBase(name, branch) {
+  const list = repos()
+  const entry = list.find((r) => r.name === name)
+  if (!entry) throw new Error(`${name} is not one of your repos.`)
+  const value = String(branch || '').trim()
+  if (value && !BRANCH_NAME.test(value)) throw new Error(`"${value}" is not a branch name.`)
+  if (value) entry.baseBranch = value
+  else delete entry.baseBranch
+  writeJson(REPOS_FILE, list)
+  return entry
+}
+
+/**
+ * Where a repo's base branch is set, without asking GitHub: the repo config's
+ * `baseBranch` first, then the one picked in Limits. { branch: '', from: '' }
+ * means GitHub's default branch.
+ */
+export function baseSetting(name, cfg) {
+  if (cfg?.baseBranch) return { branch: String(cfg.baseBranch), from: 'config' }
+  const picked = repos().find((r) => r.name === name)?.baseBranch
+  return picked ? { branch: picked, from: 'limits' } : { branch: '', from: '' }
+}
+
+const DEFAULT_BRANCH = ['repo', 'view', '--json', 'defaultBranchRef', '-q', '.defaultBranchRef.name']
+
+/**
+ * The branch a repo's stories, chats and fixes start from and their pull
+ * requests target. `repo` is { name, path } (or { name, dir }).
+ */
+export function baseBranch(repo, cfg) {
+  return baseSetting(repo.name, cfg).branch || gh(repo.path || repo.dir, DEFAULT_BRANCH)
+}
+
+/** `baseBranch` without blocking, for the UI server. */
+export async function baseBranchAsync(repo, cfg) {
+  return baseSetting(repo.name, cfg).branch || (await ghAsync(repo.path || repo.dir, DEFAULT_BRANCH))
+}
+
+/** A repo's branches on GitHub, and which one is its default, for the Branches picker. */
+export async function remoteBranches(repo) {
+  const [heads, fallback] = await Promise.all([
+    runAsync('git', ['ls-remote', '--heads', 'origin'], { cwd: repo.path }),
+    ghAsync(repo.path, DEFAULT_BRANCH).catch(() => '')
+  ])
+  if (!heads.ok) throw new Error(`Could not list the branches of ${repo.name}:\n${tail(heads.out, 5)}`)
+  const branches = heads.stdout
+    .split('\n')
+    .map((line) => line.split('refs/heads/')[1]?.trim())
+    .filter(Boolean)
+    .sort((a, b) => (a === fallback ? -1 : b === fallback ? 1 : a.localeCompare(b)))
+  return { branches, default: fallback }
 }
 
 /**

@@ -36,7 +36,8 @@ import {
 import {
   CONFIG_NAME, HELD_LABEL, HOME, LABEL, PIPELINE_BRANCH, addRepo, storyCriteria, ensureLabels, ensureLabelsAsync, ghAsync, isWindows, killTree, runAsync,
   loadRepoConfig, mergePr, pidAlive, readJson, removeRepo, repoPaths, repos, run, runnerPid, saveSettings, setLabel, settings, spentToday, subIssueCounts,
-  spawnUnlinked, starterConfig, subIssueCountsArgs, swapLabel, tail, taskListRefs, writeJson
+  spawnUnlinked, starterConfig, subIssueCountsArgs, swapLabel, tail, taskListRefs, writeJson,
+  baseBranchAsync, baseSetting, remoteBranches, setRepoBase
 } from './core.mjs'
 
 const HERE = path.dirname(fileURLToPath(import.meta.url))
@@ -650,7 +651,7 @@ async function proposeRepoSkill(repo, skill) {
   if (!NAME.test(skill.name || '')) throw new Error('A skill name is lower case letters, digits and dashes.')
   if (!String(skill.description || '').trim() || !String(skill.body || '').trim()) throw new Error('A skill needs a description and instructions.')
   const cfg = await loadRepoConfig(repo.path)
-  const base = cfg.baseBranch || (await ghAsync(repo.path, ['repo', 'view', '--json', 'defaultBranchRef', '-q', '.defaultBranchRef.name']))
+  const base = await baseBranchAsync(repo, cfg)
   const root = path.resolve(repo.path, cfg.worktreeRoot || `../${path.basename(repo.path)}-agents`)
   const dir = path.join(root, `skill-pr-${skill.name}`)
   const branch = `skills/${skill.name}`
@@ -885,6 +886,8 @@ function state() {
         // What stopped the runner before any agent started: setup failing on the base branch, or a service down.
         setupFailure: readJson(path.join(paths.dir, 'setup-failure.json'), null),
         baseFix: baseFix(repo.name),
+        // The branch stories start from, and where that is set: config, limits, or '' for GitHub's default.
+        base: baseSetting(repo.name, issuesFor(repo).cfg),
         release: releaseState(repo.name, releaseConfigs.get(repo.name)),
         log: existsSync(paths.log) ? tail(readFileSync(paths.log, 'utf8').slice(-40_000), 60) : '',
         issues,
@@ -1388,6 +1391,14 @@ async function api(req, url) {
       return cloneRepo(body)
     case 'POST /api/pick-folder':
       return { path: await pickFolder(unquote(body.start)) }
+    case 'GET /api/branches':
+      return remoteBranches(findRepo(url.searchParams.get('repo')))
+    case 'POST /api/repos/base': {
+      const repo = findRepo(body.repo)
+      setRepoBase(repo.name, body.branch)
+      pushState()
+      return { base: baseSetting(repo.name, await loadRepoConfig(repo.path)) }
+    }
     case 'POST /api/repos/remove':
       if (runnerPid(body.repo)) throw new Error('Stop the runner first.')
       removeRepo(findRepo(body.repo).name)
@@ -1396,14 +1407,14 @@ async function api(req, url) {
       const repo = findRepo(url.searchParams.get('repo'))
       const rs = await releaseRequired(repo)
       const cfg = await loadRepoConfig(repo.path)
-      const base = cfg.baseBranch || (await ghAsync(repo.path, ['repo', 'view', '--json', 'defaultBranchRef', '-q', '.defaultBranchRef.name']))
+      const base = await baseBranchAsync(repo, cfg)
       return releaseOverview(repo, rs, base)
     }
     case 'GET /api/dependabot': {
       const repo = findRepo(url.searchParams.get('repo'))
       const { rs } = await releaseFor(repo)
       const cfg = await loadRepoConfig(repo.path)
-      const base = cfg.baseBranch || (await ghAsync(repo.path, ['repo', 'view', '--json', 'defaultBranchRef', '-q', '.defaultBranchRef.name']))
+      const base = await baseBranchAsync(repo, cfg)
       return dependabotOverview(repo, rs, base)
     }
     case 'POST /api/dependabot': {
