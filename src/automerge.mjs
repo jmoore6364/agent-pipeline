@@ -110,7 +110,7 @@ export async function autoMergeTick(repos, hooks, now = Date.now(), { ready = gi
       const plan = state[key]
       const first = eligible(change, rule)
       let verdict = first
-      if (first.ok && baseBroken) verdict = { ok: false, why: 'The base branch fails setup; nothing merges into it until it is fixed.' }
+      if (first.ok && baseBroken) verdict = { ok: false, why: 'The base branch fails setup or a check; nothing merges into it until it is fixed.' }
       // A merge starts new work, so none past the plan's pause line.
       if (verdict.ok && stop) verdict = { ok: false, why: `Plan usage is past the pause line (${stop.why}).`, waiting: true }
       if (verdict.ok) {

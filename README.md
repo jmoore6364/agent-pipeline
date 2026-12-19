@@ -78,7 +78,7 @@ An issue with sub-stories is a feature. Sub-stories are GitHub sub-issues, or a 
 - **A story is blocked:** the rest of the batch carries on and the pull request leaves it out. Stories that build on it are blocked too.
 - **The shared work fails, or the batch cannot be split:** the stories are built one after another instead.
 - **To unblock a story:** read the comment on the issue, edit the story or add a comment with the answer (the agents read your comments), then press "Try again" in the UI or put `agent:ready` back on.
-- **Setup fails on the base branch** (a lockfile out of step, a migration that breaks): no story is blamed. They go back in the queue, the runner stops, and the Bridge shows what failed with **Fix with an agent** (a code chat on the base branch, given the error) and **Start runner**.
+- **Setup or a check fails on the base branch** (a lockfile out of step, a migration that breaks, a dependency missing from package.json): no story is blamed. They go back in the queue, the runner stops, and the Bridge shows what failed with **Fix with an agent** (a code chat on the base branch, given the error) and **Start runner**. The crew's Base keeper can fix it by itself (see [The crew](#the-crew)).
 - **A service is down** (a database in Docker): the runner starts the repo's `services` before any setup. One that will not start stops the runner the same way.
 - **The agent finds the story already done** (often a duplicate): it is labelled `agent:done`, not blocked. The queue offers **Close as done** or **Try again**. Proposals are checked against closed issues too, so done work is not proposed again.
 
@@ -351,7 +351,19 @@ checked against the agent's file: **Allowed** happens, **Ask me** waits in
 Approvals, **Never** is refused. Trust caps that further: a new agent starts at
 **Watch**, where anything but a note is written as "would have", then **Suggest**
 (everything waits for you), **Act, then tell**, and **Own it**. Settings changes
-always wait for you, and nothing in the crew can merge.
+always wait for you.
+
+**Fixing a broken base branch.** With **Fix a broken base branch** allowed, the
+Base keeper answers a base branch that fails setup or a check by starting a code
+agent on a branch of it, given what failed. The pipeline then commits the fix and
+checks it itself, as a batch would: a fresh worktree, the setup, and every check
+(`agent-pipeline verify-base`). Only a fix that passes becomes a pull request,
+"Make the base branch pass Build". At **Act** you merge it; at **Own it** it
+merges once GitHub's checks pass and the runner starts again, unless plan usage
+is past the crew's line. That is the only merge the crew makes. One fix is tried
+per failure, none while a pull request that fixes the base is open, and a fix that
+does not pass leaves a note and its chat for you to carry on. A Base keeper made
+before this has the permission at Never: allow it on the Crew screen.
 
 Agents talk to each other only through notes on the crew board: findings,
 blockers, questions and hand-offs. An agent woken by another's note gets the

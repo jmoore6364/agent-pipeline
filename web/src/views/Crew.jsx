@@ -249,7 +249,7 @@ function Editor({ crew, state, agent, onSaved, onDeleted, fail, toast }) {
             ))}
           </tbody>
         </table>
-        <p className="mt-2 mb-0 text-xs text-dim">Settings changes always wait for you, even when Allowed. Merging is never an agent's: only you merge.</p>
+        <p className="mt-2 mb-0 text-xs text-dim">Settings changes always wait for you, even when Allowed. Merging is never an agent's choice: only you merge, except a base-branch fix at Own trust, once its checks pass.</p>
       </fieldset>
       {!form.isNew && (
         <div className="grid grid-cols-[repeat(auto-fit,minmax(240px,1fr))] gap-4">

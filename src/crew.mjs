@@ -39,6 +39,7 @@ export const ACTIONS = {
   propose: 'Add proposals',
   runner: 'Start and stop runners',
   config: 'Suggest pipeline settings',
+  fix: 'Fix a broken base branch',
   merge: 'Merge'
 }
 export const LEVELS = ['never', 'ask', 'allowed']
@@ -47,7 +48,7 @@ export const TRUST_INFO = {
   watch: 'Only posts notes. Anything else it wants is written as a note saying what it would have done.',
   suggest: 'Every action waits for you in Approvals.',
   act: 'Allowed actions happen at once; ask-first ones wait for you.',
-  own: 'As act. Kept for pull requests, which crew agents cannot open yet.'
+  own: 'As act, and a base-branch fix it opens is merged once its checks pass, then the runner starts again.'
 }
 /** How an agent reaches you on Discord: not at all, through the messenger's settings, or at once in its own name. */
 export const DISCORD = ['off', 'via-messenger', 'direct']
@@ -58,7 +59,7 @@ const THREAD_LIMIT = 3 // replies before a thread closes
 const NOTE_DAYS = 7
 const MIN_GAP_MS = 10 * 60 * 1000 // no agent wakes twice within this, whatever happens
 
-const perms = (o) => ({ comment: 'never', label: 'never', propose: 'never', runner: 'never', config: 'never', merge: 'never', ...o })
+const perms = (o) => ({ comment: 'never', label: 'never', propose: 'never', runner: 'never', config: 'never', fix: 'never', merge: 'never', ...o })
 
 export const TEMPLATES = {
   steward: {
@@ -80,15 +81,16 @@ export const TEMPLATES = {
     model: 'claude-sonnet-5-5',
     wakesOn: ['base-broken', 'setup-failed', 'nightly'],
     repos: ['*'],
-    perms: perms({ comment: 'allowed', propose: 'allowed', config: 'ask' }),
+    perms: perms({ comment: 'allowed', propose: 'allowed', config: 'ask', fix: 'allowed' }),
     share: 6,
     body: `Keep each repo's starting branch installing, building and passing its checks, so the runner can start stories.
 
-When a runner stopped because the base branch fails setup or a check:
+When a runner stopped because the base branch fails setup or a check (its setupFailure in the context):
 - Read the failing output in the run folder the log names, and the files it points at.
-- Say what is broken and the smallest fix in a blocker note for crew-lead.
-- Add one proposal titled "Make the base branch pass <check>" with the fix as its steps, so it can be queued once the base builds, or fixed by hand.
-- If the check itself is wrong for this repo (it needs a server that is not running, it picks up end-to-end tests), suggest the settings change instead.`
+- If the fault is in the code (a missing dependency, a type or lint error, a lockfile out of step), ask for a fix: one fix action for the repo, with why. A code agent fixes it on a branch of its own, the pipeline runs the setup and every check on the result, and only then opens a pull request.
+- Do not ask for a fix when baseFix shows one already tried for this failure, when a pull request that fixes the base is already open (point to it in a note instead), or when a service is down.
+- If the check itself is wrong for this repo (it needs a server that is not running, it picks up end-to-end tests), suggest the settings change instead.
+- Otherwise say what is broken and the smallest fix in a blocker note for crew-lead.`
   },
   'setup-doctor': {
     name: 'Setup doctor',
@@ -385,6 +387,8 @@ export function describeAction(a) {
       return `${a.do === 'stop' ? 'Stop' : 'Start'} the ${a.repo} runner`
     case 'config':
       return `Settings change for ${a.repo}: ${String(a.why || '').slice(0, 140)}`
+    case 'fix':
+      return `Fix the base branch of ${a.repo}${a.why ? `: ${String(a.why).slice(0, 140)}` : ''}`
     default:
       return `${a.type} on ${a.repo || 'the crew'}`
   }
@@ -412,6 +416,12 @@ export async function doAction(a, hooks = {}) {
       if (a.do === 'stop') await hooks.stopRunner?.(repo.name)
       else await hooks.startRunner?.(repo.name)
       return
+    case 'fix': {
+      // Started here; it runs on in the server, and says how it went on the board.
+      if (!hooks.fixBase) throw new Error('Fixes start from the UI server.')
+      await hooks.fixBase(repo.name, getAgent(a.agent) || { id: a.agent, name: a.agentName, trust: 'act' })
+      return
+    }
     case 'config':
       // Accepted: you apply it. Kept as a note so the text is easy to find again.
       postNote({ from: a.agent, to: 'you', kind: 'answer', repo: repo.name, says: `Settings change you accepted: ${a.why}\n\n${a.change}`.slice(0, 1200) })
@@ -494,6 +504,7 @@ export async function gatherContext(agent) {
       runner: runnerPid(repo.name) ? status.state || 'running' : 'stopped',
       note: status.note || '',
       setupFailure: readJson(path.join(paths.dir, 'setup-failure.json'), null),
+      baseFix: readJson(path.join(paths.dir, 'base-fix.json'), null),
       logTail: tailLines(paths.log, 25),
       openProposals: proposals(repo.name).filter((p) => p.status === 'open').slice(-15).map((p) => ({ id: p.id, title: p.title, source: p.source })),
       stories: [],
@@ -527,7 +538,7 @@ export const OUTPUT_SCHEMA = {
         type: 'object',
         required: ['type'],
         properties: {
-          type: { enum: ['note', 'comment', 'label', 'propose', 'runner', 'config'] },
+          type: { enum: ['note', 'comment', 'label', 'propose', 'runner', 'config', 'fix'] },
           repo: { type: 'string', description: 'owner/name, as in the context' },
           issue: { type: 'integer' },
           body: { type: 'string' },
@@ -568,6 +579,8 @@ You do not run commands or change files. You may read files under the repos and 
 
 ${levels}
 - note (post to the crew board): always
+
+A fix (repo and why) starts a code agent on a branch of the repo's base branch with what failed; the pipeline runs the setup and every check on its work and opens a pull request only if they pass, and says how it went on the board. Ask for one only for a base branch that fails setup or a check.
 
 "allowed" happens at once, "ask" waits for the owner's approval, "watch" is written as a note saying what you would have done, "never" is refused. Ask only for what the evidence supports. Prefer one clear note over several small ones. Do nothing when nothing needs doing: an empty action list is a good answer.
 
@@ -746,8 +759,10 @@ export function observe() {
     const status = readJson(paths.status, {})
     now[repo.name] = {
       runner: Boolean(runnerPid(repo.name)),
-      baseBroken: /fails "[^"]+" before any agent has changed anything/.test(logEnd) && /Stopping the runner/.test(logEnd),
-      setupFailed: Boolean(readJson(path.join(paths.dir, 'setup-failure.json'), null)),
+      baseBroken:
+        readJson(path.join(paths.dir, 'setup-failure.json'), null)?.kind === 'check' ||
+        (/fails "[^"]+" before any agent has changed anything/.test(logEnd) && /Stopping the runner/.test(logEnd)),
+      setupFailed: ['setup', 'service'].includes(readJson(path.join(paths.dir, 'setup-failure.json'), null)?.kind),
       running: (status.running || []).length,
       proposals: proposals(repo.name).filter((p) => p.status === 'open').length
     }

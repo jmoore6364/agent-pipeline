@@ -131,8 +131,11 @@ export function attention(repo) {
     alerts.push({
       key: `${repo.name} setup ${setup.at}`,
       tone: 'coral',
-      title: setup.kind === 'service' ? 'A service the repo needs is down' : 'Setup fails on the base branch',
-      text: `${setup.title}. No story was blamed: they are back in the queue. Fix it (an agent can), then start the runner.`,
+      title: setup.kind === 'service' ? 'A service the repo needs is down' : setup.kind === 'check' ? 'A check fails on the base branch' : 'Setup fails on the base branch',
+      text:
+        repo.baseFix?.status === 'working' && repo.baseFix.failureAt === setup.at
+          ? `${setup.title}. A crew agent is fixing it: ${repo.baseFix.stage || 'working'}${repo.baseFix.chat ? ` in chat ${repo.baseFix.chat}` : ''}. The pipeline checks the fix before it opens a pull request.`
+          : `${setup.title}. No story was blamed: they are back in the queue. Fix it (an agent can), then start the runner.`,
       output: setup.output,
       action: 'setup'
     })
