@@ -458,7 +458,16 @@ const boxNote = (commands) =>
   work around it: do the rest, and add "Needs package: <name>, because <why>" to notDone
   (or to your summary).`
   }`
-    : ''
+    : !repo.cfg.box && !commands.some((c) => INSTALLS.test(c))
+      ? `
+- You cannot install packages. If the work needs one the project does not have, do not add
+  it to the manifest (package.json, go.mod, requirements.txt and the like) by hand: its
+  lockfile would fall out of step and setup would fail. Do the rest, and add
+  "Needs package: <name>, because <why>" to notDone (or to your summary).`
+      : ''
+
+/** A command that installs packages, so an agent allowed it can keep the lockfile in step. */
+const INSTALLS = /^(box )?(npm (i|install|ci|add)|pnpm (i|install|add)|yarn( add| install|$)|bun (add|install)|pip install|uv (add|pip)|go get|cargo add)\b/
 
 /** Waits for one of the `maxAgents` slots, which all repos share. */
 async function agentSlot(ctx, stage) {
@@ -1430,10 +1439,25 @@ async function runStory(story, batch) {
       let resumeWhy = null
       if (saved && (await applyWip(ctx))) {
         log(`${ctx.label} continuing from the unfinished work of its last attempt`)
-        await setup(ctx) // the unfinished work may have changed the dependencies
-        plan = saved.plan
-        resumeWhy = saved.why
-      } else {
+        try {
+          await setup(ctx) // the unfinished work may have changed the dependencies
+          plan = saved.plan
+          resumeWhy = saved.why
+        } catch (error) {
+          if (!(error instanceof SetupFailed)) throw error
+          // Setup passed on the base branch, so the unfinished work broke it (often a
+          // manifest edited by hand, out of step with its lockfile). Start the story over.
+          log(`${ctx.label} setup fails with its earlier unfinished work (\`${error.command}\`); starting over without it`)
+          evidence(ctx.label, 'started', `Setup failed with the earlier unfinished work, so it was dropped: \`${error.command}\``)
+          await gitLock(() => {
+            git(['reset', '--hard'], ctx.worktree)
+            git(['clean', '-fd'], ctx.worktree)
+          })
+          clearWip(ctx)
+          await setup(ctx)
+        }
+      }
+      if (!plan) {
         plan = (await agent(ctx, 'plan', planPrompt(issue, note), { schema: PLAN_SCHEMA, ...READ_ONLY })).output
         evidence(ctx.label, 'plan', `Planned: ${firstLine(plan.summary || '')}`)
         if (plan.needsHuman) throw new Blocked(`The planner needs a decision:\n\n${plan.question || plan.summary}`)
