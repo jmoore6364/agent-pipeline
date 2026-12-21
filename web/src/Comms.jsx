@@ -2,7 +2,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { post } from './api.js'
 import { Button, Dot } from './ui.jsx'
-import { claim, hush, onSpeaking, openMic, say, sendUtterance, setVoiceOn, voiceOn } from './voice.js'
+import { claim, hush, onSpeaking, onSpeechProblem, openMic, outputs, say, sendUtterance, setSpeakerId, setVoiceOn, speakerId, voiceOn } from './voice.js'
 
 const SCREENS = new Set(['bridge', 'system', 'deck', 'queue', 'approvals', 'agents', 'crew', 'skills', 'memory', 'proposals', 'usage', 'evals', 'runs', 'limits'])
 
@@ -155,6 +155,19 @@ function VoiceBar({ voice, crew, fail, go }) {
       }),
     []
   )
+
+  // When the ship cannot speak, say why where you are looking.
+  useEffect(() => onSpeechProblem((why) => why && setCaption({ text: why, kind: 'error' })), [])
+
+  // Which speaker the ship uses; the list fills in once the page may use the mic.
+  const [speakers, setSpeakers] = useState([])
+  const [speaker, setSpeaker] = useState(speakerId)
+  useEffect(() => {
+    const load = () => outputs().then(setSpeakers)
+    load()
+    navigator.mediaDevices?.addEventListener?.('devicechange', load)
+    return () => navigator.mediaDevices?.removeEventListener?.('devicechange', load)
+  }, [listening])
 
   // Escape stops the ship mid-sentence.
   useEffect(() => {
@@ -334,6 +347,25 @@ function VoiceBar({ voice, crew, fail, go }) {
         {talking ? 'Talking…' : 'Hold to talk'}
       </Button>
       {voiceButton}
+      {speaks && speakers.length > 1 && (
+        <select
+          aria-label="Where the ship's voice comes out"
+          value={speaker}
+          onChange={(e) => {
+            setSpeakerId(e.target.value)
+            setSpeaker(e.target.value)
+            say('Speaking here, Captain.', 'ship', { force: true })
+          }}
+          className="max-w-56 truncate rounded-md border border-edge bg-panel px-2 py-2 text-xs text-text"
+        >
+          <option value="">Windows' default speaker</option>
+          {speakers.map((o) => (
+            <option key={o.id} value={o.id}>
+              {o.name}
+            </option>
+          ))}
+        </select>
+      )}
       <span aria-hidden="true" className="h-2 w-24 overflow-hidden rounded-full bg-line">
         <span className={`block h-full transition-[width] duration-75 ${talking ? 'bg-amber' : 'bg-cyan'}`} style={{ width: `${Math.round(level * 100)}%` }} />
       </span>

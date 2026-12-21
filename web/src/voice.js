@@ -185,6 +185,23 @@ function takeVoice() {
 }
 if (voiceOn()) takeVoice()
 
+// Why the ship last failed to speak, for the comms bar to show: a blocked autoplay needs a click.
+const problems = new Set()
+export function onSpeechProblem(fn) {
+  problems.add(fn)
+  return () => problems.delete(fn)
+}
+
+/** Where the ship's voice comes out: a device id from outputs(), or '' for the system's default. */
+export const speakerId = () => localStorage.getItem('ship-speaker') || ''
+export const setSpeakerId = (id) => (id ? localStorage.setItem('ship-speaker', id) : localStorage.removeItem('ship-speaker'))
+
+/** The sound outputs the browser can play to (named once the page may use the mic). */
+export async function outputs() {
+  const all = await navigator.mediaDevices?.enumerateDevices?.().catch(() => []) || []
+  return all.filter((d) => d.kind === 'audiooutput' && d.deviceId !== 'default' && d.deviceId !== 'communications').map((d) => ({ id: d.deviceId, name: d.label || 'Speaker' }))
+}
+
 /** Calls fn(true) when the ship starts speaking and fn(false) when it is done. */
 export function onSpeaking(fn) {
   listeners.add(fn)
@@ -250,9 +267,14 @@ async function playNext() {
     current.audio = new Audio(current.url)
     current.audio.onended = done
     current.audio.onerror = done
+    const sink = speakerId()
+    if (sink && current.audio.setSinkId) await current.audio.setSinkId(sink).catch(() => setSpeakerId(''))
     await current.audio.play()
+    problems.forEach((fn) => fn(null))
   } catch (error) {
-    console.warn('The ship could not speak:', error.message)
+    const why = error.name === 'NotAllowedError' ? 'Chrome holds back sound until you click this page once. Click anywhere, and the ship will speak.' : `The ship could not speak: ${error.message}`
+    console.warn(why)
+    problems.forEach((fn) => fn(why))
     if (current) done()
   }
 }
