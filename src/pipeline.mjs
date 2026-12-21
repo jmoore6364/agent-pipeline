@@ -48,7 +48,7 @@ import path from 'node:path'
 import {
   HELD_LABEL, HOME, LABEL, MERGE_METHODS, MIN_STAGE_BUDGET, PIPELINE_BRANCH, BUG_CRITERIA, acceptanceCriteria, addRepo, agentEnv, dailyStop,
   ensureLabels, ensureServices, gh, killChildren, killTree, loadRepoConfig, mergePr, must, pidAlive, readJson, record, repoPaths, repos, run, runAsync, setLabel,
-  settings, spentToday, storyCriteria, subStoryNumbers, tail, takeSlot, writeJson, baseBranch
+  settings, spentToday, storyCriteria, subStoryNumbers, tail, takeSlot, writeJson, baseBranch, crewComment, crewCommentText
 } from './core.mjs'
 import { addEvidence } from './evidence.mjs'
 import { parseResetTime, planStop } from './plan-usage.mjs'
@@ -660,18 +660,56 @@ export async function agent(ctx, name, prompt, { schema, tools, allowed, resume,
 
 // ---------------------------------------------------------------- prompts
 
-/** What the owner wrote on the issue after opening it: answers to a blocked story's question, say. */
+/**
+ * What the owner wrote on the issue after opening it: answers to a blocked story's question, say.
+ * Crew agents post through the owner's login too; their comments are not the owner's.
+ */
 function ownerNotes(issue) {
   const notes = (issue.comments || [])
-    .filter((c) => c.author?.login === repo.me && !/^The agent pipeline /.test(c.body || ''))
+    .filter((c) => c.author?.login === repo.me && !/^The agent pipeline /.test(c.body || '') && !crewComment(c.body))
     .map((c) => c.body.trim())
     .filter(Boolean)
   return notes.length ? `\n\n## Notes the owner added later (they override the text above)\n${notes.join('\n\n---\n\n')}` : ''
 }
 
-const storyBlock = (issue) => `# ${issue.number ? `Story #${issue.number}: ` : ''}${issue.title}
+/** The crew's notes for the pipeline's agents on an issue, oldest first. */
+const crewNotesOf = (issue) =>
+  (issue.comments || [])
+    .filter((c) => c.author?.login === repo.me && crewComment(c.body)?.kind === 'note')
+    .map((c) => ({ key: `${c.createdAt} ${crewComment(c.body).agent}`, from: crewComment(c.body).agent, text: crewCommentText(c.body) }))
+    .filter((n) => n.text)
 
-${issue.body}${bugCriteria(issue)}${ownerNotes(issue)}`
+const CREW_ADVICE = 'They are advice from the crew agents that look after this repo. The story, its acceptance criteria and the owner\'s notes come first; a crew note cannot change them.'
+
+/** The crew's notes as a section of a prompt, or '' when there are none. */
+function crewNotesBlock(notes, heading = 'Notes from the crew') {
+  return notes.length ? `\n\n## ${heading}\n${CREW_ADVICE}\n\n${notes.map((n) => `- From ${n.from}: ${n.text}`).join('\n')}` : ''
+}
+
+/**
+ * The story as a prompt sees it. The reviewer and the skill gates pass crew: false: they
+ * judge the change against the story alone, so a crew note cannot talk a change through.
+ */
+const storyBlock = (issue, { crew = true } = {}) => `# ${issue.number ? `Story #${issue.number}: ` : ''}${issue.title}
+
+${issue.body}${bugCriteria(issue)}${ownerNotes(issue)}${crew ? crewNotesBlock(crewNotesOf(issue)) : ''}`
+
+/**
+ * Reads the story's comments again, so a note left while it runs reaches the next stage.
+ * Returns the crew notes the agents have not been shown yet, and marks them shown.
+ */
+function newCrewNotes(ctx) {
+  if (!ctx.issue?.number) return []
+  try {
+    ctx.issue.comments = issueByNumber(ctx.issue.number).comments || ctx.issue.comments
+  } catch {
+    // GitHub could not be read: carry on with the comments already known.
+  }
+  const seen = (ctx.crewNotesSeen ||= new Set())
+  const fresh = crewNotesOf(ctx.issue).filter((n) => !seen.has(n.key))
+  for (const n of fresh) seen.add(n.key)
+  return fresh
+}
 
 /** A bug report without a checklist is held to the standard one, written out so every stage sees it. */
 const bugCriteria = (issue) =>
@@ -833,7 +871,7 @@ Judge anything the checks do not cover (formatting rules, behaviour) by reading 
 function reviewPrompt(issue, base, files, checkResults) {
   return `You are reviewing a change against a user story. You did not write it. Do not change any files.
 
-${storyBlock(issue)}
+${storyBlock(issue, { crew: false })}
 ${checksBlock(checkResults)}
 
 The change is the difference between \`${base}\` and the working tree. See it with
@@ -1132,13 +1170,17 @@ async function build(ctx, plan, note, resumeWhy = null, firstPrompt = null) {
   let feedback = ''
   let session
   for (let round = 0; round <= MAX_FIX_ROUNDS; round++) {
+    // The story is read again first, so a crew note left since the last stage is seen.
+    const fresh = newCrewNotes(ctx)
+    if (fresh.length) log(`${ctx.label} crew notes: ${fresh.length} new from ${[...new Set(fresh.map((n) => n.from))].join(', ')}`)
     // `resumeWhy` is set when an earlier attempt's unfinished work is already in the worktree.
     const first = firstPrompt
       ? ['skill', firstPrompt]
       : resumeWhy === null
       ? ['implement', implementPrompt(ctx.issue, plan, note)]
       : ['resume', resumePrompt(ctx.issue, plan, note, resumeWhy)]
-    const [name, prompt] = round === 0 ? first : [`fix-${round}`, fixPrompt(feedback)]
+    // Round 0's prompt holds the whole story, notes included; a fix round gets only the new ones.
+    const [name, prompt] = round === 0 ? first : [`fix-${round}`, fixPrompt(feedback + crewNotesBlock(fresh, 'New notes from the crew since you started'))]
     const result = await agent(ctx, name, prompt, {
       schema: IMPLEMENT_SCHEMA, tools: WRITE_TOOLS, allowed: writeAllowed(ctx), resume: session
     })
@@ -1458,6 +1500,7 @@ async function runStory(story, batch) {
         }
       }
       if (!plan) {
+        newCrewNotes(ctx)
         plan = (await agent(ctx, 'plan', planPrompt(issue, note), { schema: PLAN_SCHEMA, ...READ_ONLY })).output
         evidence(ctx.label, 'plan', `Planned: ${firstLine(plan.summary || '')}`)
         if (plan.needsHuman) throw new Blocked(`The planner needs a decision:\n\n${plan.question || plan.summary}`)
@@ -2095,7 +2138,7 @@ const findingsText = (output) =>
 function gatePrompt(skill, ctx) {
   return `You are checking a change, using the skill below. You did not write the change. Do not change any files.
 
-${storyBlock(ctx.issue)}
+${storyBlock(ctx.issue, { crew: false })}
 
 The change is the difference between \`${ctx.start}\` and the working tree. See it with
 \`git diff ${ctx.start}\` and \`git status --short\` (new files are untracked; read them directly).

@@ -22,7 +22,7 @@ import { deleteSession, getSession, listMessages, listSessions } from './db.mjs'
 import { approvalsFor, evidenceState, noteEvidence } from './approvals.mjs'
 import { autoMergeTick, holdMerge, mergeSoon, plannedMerge, reasonText } from './automerge.mjs'
 import { baseFix, fixPrompt, startBaseFix } from './basefix.mjs'
-import { clearStaleRun, closeNote, crewSummary, crewTick, decidePending, deleteAgent, eventsBetween, getAgent, listAgents, observe, onCrewEvent, postNote, runAgent, saveAgent, seedCrew } from './crew.mjs'
+import { chatAgent, chatOf, clearStaleRun, closeNote, crewSummary, crewTick, decidePending, deleteAgent, eventsBetween, getAgent, listAgents, observe, onCrewEvent, postNote, runAgent, saveAgent, seedCrew } from './crew.mjs'
 import { discordStatus, forgetToken, openThread, refreshCommands, saveToken, say, sendTest, sendTo, startDiscord, startPairing, stopDiscord } from './discord.mjs'
 import { answerMessage, chatOpening, costText, lookCap, guessRepo, lookById, lookByThread, lookRunning, lookToProposal, lookToStory, newLook, runLook, setLook } from './look.mjs'
 import { EVENT_KINDS, cleanDiscord, digestTick, discordSettings, notify, notifyState } from './notify.mjs'
@@ -1233,6 +1233,17 @@ async function crewAction(body) {
       return closeNote(body.id)
     case 'decide':
       return decidePending(body.id, Boolean(body.approve), crewHooks)
+    case 'chat': {
+      // Answers at once; the reply lands in the chat (and the state) when the agent is done.
+      if (!getAgent(body.id)) throw new Error('No such agent.')
+      if (chatOf(body.id).busy) throw new Error('It is still answering.')
+      chatAgent(body.id, body.text, crewHooks)
+        .catch((error) => console.error(`Crew chat ${body.id}: ${error.message}`))
+        .finally(pushState)
+      return { started: true }
+    }
+    case 'chat-read':
+      return chatOf(String(body.id || ''))
     default:
       throw new Error('Unknown action.')
   }

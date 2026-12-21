@@ -7,6 +7,7 @@ import Agents from './views/Agents.jsx'
 import Approvals from './views/Approvals.jsx'
 import Bridge from './views/Bridge.jsx'
 import Crew from './views/Crew.jsx'
+import Deck from './views/Deck.jsx'
 import Evals from './views/Evals.jsx'
 import Limits from './views/Limits.jsx'
 import Memory from './views/Memory.jsx'
@@ -23,6 +24,7 @@ const VIEWS = [
   { id: 'queue', name: 'Queue', view: Queue },
   { id: 'approvals', name: 'Approvals', view: Approvals },
   { id: 'agents', name: 'Agents', view: Agents },
+  { id: 'deck', name: 'Deck', view: Deck, ship: true },
   { id: 'crew', name: 'Crew', view: Crew },
   { id: 'skills', name: 'Skills', view: Skills },
   { id: 'memory', name: 'Memory', view: Memory },
@@ -490,7 +492,7 @@ export default function App() {
               {current.name.toUpperCase()} · {linked ? 'LIVE' : 'RECONNECTING'}
             </span>
             <h1 className="m-0 text-3xl font-bold tracking-[0.04em]">
-              {current.ship ? `The ship · ${state?.repos.length || 0} ${state?.repos.length === 1 ? 'system' : 'systems'}` : repo ? repo.name : 'No repository yet'}
+              {current.id === 'deck' ? 'The crew' : current.ship ? `The ship · ${state?.repos.length || 0} ${state?.repos.length === 1 ? 'system' : 'systems'}` : repo ? repo.name : 'No repository yet'}
             </h1>
           </div>
           {current.ship && alerts === 'default' && (

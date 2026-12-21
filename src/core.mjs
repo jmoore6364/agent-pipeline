@@ -12,6 +12,30 @@ export const HOME = process.env.AGENT_PIPELINE_HOME || path.join(os.homedir(), '
 export const CONFIG_NAME = 'agent-pipeline.config.mjs'
 export const isWindows = process.platform === 'win32'
 
+/**
+ * Crew agents comment on issues through the owner's own GitHub login, so their
+ * comments carry a hidden marker saying which agent wrote them and what for: a
+ * `note` is advice for the pipeline's agents, a `comment` is for people. Without
+ * it the pipeline would read them as the owner's notes, which override the story.
+ */
+export const crewMark = (kind, agentId) => `<!-- agent-pipeline crew-${kind === 'note' ? 'note' : 'comment'}: ${String(agentId).replace(/[^\w-]/g, '')} -->`
+
+/** Who in the crew wrote an issue comment, and whether it is a note for the agents; null for anyone else. */
+export function crewComment(body = '') {
+  const m = /<!-- agent-pipeline crew-(note|comment): ([\w-]+) -->/.exec(body)
+  if (m) return { kind: m[1], agent: m[2] }
+  // Comments from before the marker ended with this line.
+  const legacy = /\n_From the (.+?) agent\._\s*$/.exec(body)
+  return legacy ? { kind: 'comment', agent: legacy[1] } : null
+}
+
+/** A crew comment's text without the marker and the signature line. */
+export const crewCommentText = (body = '') =>
+  body
+    .replace(/<!-- agent-pipeline crew-(note|comment): [\w-]+ -->/g, '')
+    .replace(/\n_(From the .+? agent|A note for the pipeline's agents from .+?)\._?[^\n]*\s*$/, '')
+    .trim()
+
 export function readJson(file, fallback) {
   try {
     return JSON.parse(readFileSync(file, 'utf8'))
