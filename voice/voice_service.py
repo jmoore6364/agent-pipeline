@@ -37,8 +37,9 @@ MODEL = sys.argv[3] if len(sys.argv) > 3 else 'large-v3-turbo'
 DEVICE = sys.argv[4] if len(sys.argv) > 4 else 'cuda'
 MAX_BYTES = 16000 * 2 * 30  # thirty seconds
 
-# Words the ship should know, so Whisper spells them its way.
-PROMPT = 'Computer. Captain to bridge. Runner, pull request, merge, queue, confirm, cancel, crew lead, steward.'
+# Words the ship should know, so Whisper spells them its way. Never the wake words: a prompt
+# with them makes Whisper put them in front of what it hears, so the ship wakes to itself.
+PROMPT = 'Runner, pull request, merge, queue, confirm, cancel, crew lead, steward, base keeper, triage.'
 
 model = WhisperModel(MODEL, device=DEVICE, compute_type='float16' if DEVICE == 'cuda' else 'int8')
 lock = Lock()  # one utterance at a time on the GPU

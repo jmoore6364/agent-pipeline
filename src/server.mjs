@@ -23,7 +23,7 @@ import { approvalsFor, evidenceState, noteEvidence } from './approvals.mjs'
 import { autoMergeTick, holdMerge, mergeSoon, plannedMerge, reasonText } from './automerge.mjs'
 import { baseFix, fixPrompt, startBaseFix } from './basefix.mjs'
 import { chatAgent, chatOf, clearStaleRun, closeNote, crewSummary, crewTick, decidePending, deleteAgent, eventsBetween, getAgent, listAgents, observe, onCrewEvent, postNote, runAgent, saveAgent, seedCrew } from './crew.mjs'
-import { askOfficer, commsState, hear, shipPicture } from './command.mjs'
+import { askOfficer, commsState, echoOf, hear, readComms, shipPicture } from './command.mjs'
 import { cleanSpeech, quietNow, speechSettings, stopEars, synthesize, transcribe, voiceFor, voiceList, voiceStatus, wakeOf, warmEars } from './voice.mjs'
 import { discordStatus, forgetToken, openThread, refreshCommands, saveToken, say, sendTest, sendTo, startDiscord, startPairing, stopDiscord } from './discord.mjs'
 import { answerMessage, chatOpening, costText, lookCap, guessRepo, lookById, lookByThread, lookRunning, lookToProposal, lookToStory, newLook, runLook, setLook } from './look.mjs'
@@ -1283,15 +1283,29 @@ const PHANTOM = /^\W*(thank you|thanks for watching|you|bye|okay|\.+)?\W*$/i
  * starts with a wake word ("Computer", "Captain to bridge"), 'awake' (just after a bare
  * wake word) and 'ptt' (push to talk) act on anything.
  */
+const heardTimes = []
+
 async function heardAloud(pcm, mode) {
   const { text = '', ms = 0 } = await transcribe(pcm)
   if (PHANTOM.test(text)) return { text: '', ms }
+  // The ship's own words, back through the speakers: never a command.
+  if (echoOf(text, readComms().messages)) return { text, ms, heard: false, echo: true }
+  // No one gives five spoken commands in twenty seconds: something is feeding the mic. Stop listening.
+  const now = Date.now()
+  while (heardTimes.length && heardTimes[0] < now - 20_000) heardTimes.shift()
+  if (heardTimes.length >= 5) {
+    heardTimes.length = 0
+    return { text, ms, heard: false, paused: true }
+  }
   if (mode === 'wake') {
     const woke = wakeOf(text)
     if (!woke) return { text, ms, heard: false }
     if (!woke.rest || PHANTOM.test(woke.rest)) return { text, ms, heard: false, awake: true }
+    if (echoOf(woke.rest, readComms().messages)) return { text, ms, heard: false, echo: true }
+    heardTimes.push(now)
     return { text, ms, heard: true, reply: await command(woke.rest) }
   }
+  heardTimes.push(now)
   return { text, ms, heard: true, reply: await command(text) }
 }
 

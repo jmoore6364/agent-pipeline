@@ -165,7 +165,12 @@ export function quickMatch(text, repos) {
 
 // ---------------------------------------------------------------- the conversation
 
-export const readComms = () => readJson(FILE, { messages: [], pending: null, busy: null })
+export const readComms = () => {
+  const c = readJson(FILE, { messages: [], pending: null, busy: null })
+  // A first officer that was thinking in a server that has since stopped will never answer.
+  if (c.busy && c.busy.pid !== process.pid) c.busy = null
+  return c
+}
 const saveComms = (c) => writeJson(FILE, { ...c, messages: c.messages.slice(-KEEP) })
 
 /** For the page: the recent messages, what waits for a yes, and whether the first officer is thinking. */
@@ -246,8 +251,13 @@ export async function hear(raw, { ship, dispatch, ask, officer = 'First officer'
   if (quick) return reply(await run([quick], c, ship, dispatch))
 
   // Anything else: the first officer. Saved now as thinking; the answer is added when it comes.
-  if (c.busy && Date.parse(c.busy.at) > Date.now() - 5 * 60_000) return reply({ text: 'Still working on the last one. Give me a moment.' })
-  c.busy = { at: now() }
+  if (c.busy && Date.parse(c.busy.at) > Date.now() - 5 * 60_000) {
+    // Said once, as a caption, and not kept: it is not worth hearing, or saying again.
+    c.messages.pop()
+    saveComms(c)
+    return { text: 'Still working on the last one. Give me a moment.', quiet: true }
+  }
+  c.busy = { at: now(), pid: process.pid }
   saveComms(c)
   ;(async () => {
     let entry
@@ -304,6 +314,34 @@ async function run(commands, c, ship, dispatch) {
 }
 
 const firstLine = (error) => String(error?.message || error).split('\n')[0]
+
+/** Words reduced to their letters, for comparing what was heard with what was said. */
+const wordsOf = (text) => String(text || '').toLowerCase().replace(/[^a-z0-9 ]+/g, ' ').split(/\s+/).filter(Boolean)
+
+/**
+ * Whether what was heard is the ship's own voice coming back: most of its words are in
+ * something the ship said in the last minute. Short commands ("yes", "show peach") are
+ * only an echo if the ship said exactly that.
+ */
+export function echoOf(heard, messages, now = Date.now()) {
+  const said = wordsOf(heard)
+  if (!said.length) return false
+  const recent = messages.filter((m) => m.from === 'ship' && Date.parse(m.at) > now - 60_000)
+  // The bare wake answer, said by the page itself.
+  const lines = [...recent.map((m) => m.text), 'Listening.']
+  for (const line of lines) {
+    const words = wordsOf(line)
+    if (!words.length) continue
+    if (said.length <= 2) {
+      if (said.join(' ') === words.join(' ')) return true
+      continue
+    }
+    const pool = new Set(words)
+    const inLine = said.filter((w) => pool.has(w)).length
+    if (inLine / said.length >= 0.7) return true
+  }
+  return false
+}
 
 // ---------------------------------------------------------------- the first officer
 

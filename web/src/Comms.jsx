@@ -193,7 +193,15 @@ function VoiceBar({ voice, crew, fail, go }) {
           say('Listening.', 'ship')
           return setCaption({ text: `${out.text} — listening`, kind: 'awake' })
         }
+        if (out.paused) {
+          close()
+          setListening(false)
+          localStorage.removeItem('ship-listen')
+          return setCaption({ text: 'Listening stopped: the mic kept hearing commands, probably the ship\'s own voice. Use headphones you wear, or Hold to talk.', kind: 'error' })
+        }
+        if (out.echo) return setCaption({ text: `${out.text} (the ship's own voice, ignored)`, kind: 'ignored' })
         if (!out.heard) return setCaption({ text: out.text, kind: 'ignored' })
+        if (out.reply?.quiet) return setCaption({ text: out.reply.text, kind: 'working' })
         awakeUntil.current = 0
         setCaption({ text: out.text, kind: 'heard' })
         if (out.reply?.view && SCREENS.has(out.reply.view.screen)) go(out.reply.view)

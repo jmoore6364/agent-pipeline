@@ -119,3 +119,33 @@ test('hold reasons reach the first officer as words', () => {
   const pic = shipPicture({ repos: [{ name: 'o/dojo', approvals: [{ number: 609, title: 'Alerts', level: 'held', held: false, reasons }] }] })
   assert.match(pic.repos[0].prs[0].held, /^Touches sign-in/)
 })
+
+test("the ship's own words, heard back, are not a command", async () => {
+  const { echoOf } = await import('../src/command.mjs')
+  const at = new Date().toISOString()
+  const said = [{ from: 'ship', at, text: 'Still working on the last one. Give me a moment.' }, { from: 'ship', at, text: 'Merge dojo #809? Merging cannot be undone. Say confirm or cancel.' }]
+  assert.equal(echoOf('Still working on the last one. Give me a moment.', said), true)
+  assert.equal(echoOf('give me a moment', said), true)
+  assert.equal(echoOf('say confirm or cancel', said), true)
+  assert.equal(echoOf('Listening.', []), true)
+  // What you say back is not an echo, even in the ship's words.
+  assert.equal(echoOf('confirm', said), false)
+  assert.equal(echoOf('show peach', said), false)
+  assert.equal(echoOf('what is still queued on dojo', said), false)
+  // Only the last minute counts.
+  assert.equal(echoOf('give me a moment', [{ ...said[0], at: new Date(Date.now() - 120_000).toISOString() }]), false)
+})
+
+test('a second question while the first officer thinks is answered once, and not kept', async () => {
+  const r = recorder()
+  let finish
+  const ask = () => new Promise((res) => (finish = res))
+  const before = commsState().messages.length
+  assert.equal((await hear('how is peach doing', { ship, dispatch: r.dispatch, ask })).thinking, true)
+  const again = await hear('and dojo?', { ship, dispatch: r.dispatch, ask })
+  assert.equal(again.quiet, true)
+  assert.equal(commsState().messages.length, before + 1)
+  finish({ reply: 'Peach is idle.', commands: [] })
+  for (let i = 0; i < 50 && commsState().busy; i++) await new Promise((res) => setTimeout(res, 10))
+  assert.equal(commsState().messages.at(-1).text, 'Peach is idle.')
+})

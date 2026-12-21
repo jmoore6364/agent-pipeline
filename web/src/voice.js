@@ -233,8 +233,9 @@ async function playNext() {
   const done = () => {
     if (current?.url) URL.revokeObjectURL(current.url)
     current = null
-    // A moment of quiet before listening again, so the room's echo of the ship is not heard as you.
-    setTimeout(() => (current ? null : notify(false)), 350)
+    // A moment of quiet before listening again: Bluetooth and HDMI audio lag well behind the page,
+    // so the end of the ship's sentence is still coming out of the speaker after it has ended here.
+    setTimeout(() => (current ? null : notify(false)), 1200)
     playNext()
   }
   try {
