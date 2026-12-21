@@ -1,0 +1,49 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Comms and voice · agent-pipeline</title>
+<link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Chakra+Petch:wght@400;500;600;700&family=JetBrains+Mono:wght@400;700&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="../assets/site.css"></head><body><header class="top"><a class="brand" href="../"><i></i>agent-pipeline</a><nav>
+<a href="../tour/bridge.html">Bridge</a><a href="../tour/deck.html">Deck</a><a href="../tour/comms.html" class="on">Comms and voice</a><a href="../tour/batch.html">How a batch runs</a><a href="../tour/approvals.html">Approvals and risk</a><a href="../tour/skills.html">Skill builder</a><a href="../tour/proposals.html">Proposals and the crew</a><a href="../tour/replays.html">Replays</a>
+<a href="../designs/">Design notes</a></nav><a class="gh" href="https://github.com/jmoore6364/agent-pipeline">GitHub &rarr;</a></header><main>
+<p class="kicker">Tour · 3</p><h1>Comms and voice</h1><p class="lede">Run the whole ship from one line: <b>type to it, or say "Computer" and talk</b>. It shows screens, starts and stops runners, queues and merges, and passes questions to the crew. Hearing and voices run on your own computer.</p>
+<div class="mock"><div class="bar"><i></i><i></i><i></i><span>127.0.0.1:4317</span></div><div class="app"><div class="side"><div class="t">Agent Command</div>
+<a class="on">01 · Bridge</a><a>02 · System</a><a>03 · Queue</a><a>04 · Approvals</a><a>05 · Agents</a><a>06 · Deck</a><a>07 · Crew</a><a>08 · Skills</a><a>09 · Memory</a><a>10 · Proposals</a><a>11 · Usage</a><a>12 · Evals</a><a>13 · Runs</a><a>14 · Limits</a><a>15 · Big screen</a></div><div class="screen"><div class="head"><div><div class="where">Bridge · live</div><div class="repo">The ship</div></div></div>
+<div class="pnl"><h4>Comms <small>/ to type · "Computer" or "Captain to bridge" to talk</small></h4>
+<div class="row"><span class="pill">You</span><span class="grow dim">Computer, show mobile.</span></div>
+<div class="row"><span class="pill amber">Ship</span><span class="grow dim">On screen.</span></div>
+<div class="row"><span class="pill">You</span><span class="grow dim">Merge api 52.</span></div>
+<div class="row"><span class="pill amber">Crew lead</span><span class="grow"><b>Merge api #52, "Rate limits per key"? Merging cannot be undone.</b> <span class="dim">Say confirm or cancel.</span></span></div>
+<div class="row"><span class="pill">You</span><span class="grow dim">Confirm.</span></div>
+<div class="row"><span class="pill amber">Crew lead</span><span class="grow dim">api #52 is merged.</span></div>
+<div class="row"><span class="pill">You</span><span class="grow dim">Ask Engineering why shop stopped.</span></div>
+<div class="row"><span class="pill amber">Crew lead</span><span class="grow dim">Passed to base-keeper. Its answer will be on the Deck.</span></div></div>
+<div class="pnl" style="border-color:var(--edge)"><div class="row"><span class="btn mint">● Listening</span><span class="btn">Hold to talk</span><span class="btn">Voice on</span><span class="grow mono dim" style="text-align:right">heard: "merge api 52"</span></div></div>
+</div></div></div><p class="caption">Comms on the Bridge: a screen opened at once, a merge read back before it happens, a question passed to the crew.</p>
+<h2>Saying what you want</h2><ul class="points">
+<li><b>Plain commands answer at once:</b> "show shop", "open the deck", "start the runner on api", "queue mobile 12", "try api 52", "merge api 52".</li>
+<li><b>Anything else goes to the first officer</b>, the crew lead on a quick model. It sees a summary of every system, answers questions in a sentence or two, and runs commands when you ask for something.</li>
+<li><b>Nothing that can't be undone happens on one sentence.</b> Stopping a runner, merging, sending a pull request back, switching the crew or the model is read back, and waits for "confirm" or "cancel".</li>
+<li><b>Commands use the same routes as the buttons,</b> with your authority. Questions for a crew member ("ask Science what to do next") are passed to them.</li></ul>
+<h2>Talking to it</h2><ul class="points">
+<li><b>Listen</b> acts on what starts with "Computer" or "Captain to bridge". Say just the wake words, hear a short tone, then say the rest. <b>Hold to talk</b> (or hold the <code>`</code> key) acts on anything said while it is held.</li>
+<li><b>Hearing stays on your computer:</b> a local Whisper model turns speech into text, in well under a second on an NVIDIA graphics card.</li>
+<li><b>Matched by how it sounds.</b> "Captain tabridge" still wakes the ship, and a system or crew member's name is found even when Whisper spells it oddly. The first officer knows it is reading speech, so it reads past a misheard word, or asks which you meant.</li>
+<li><b>It does not hear itself.</b> The mic is closed while the ship speaks, a line that repeats what the ship just said is ignored, and with the page in several tabs one listens and one speaks.</li></ul>
+<h2>Voices</h2><ul class="points">
+<li><b>Each crew member has a voice of their own</b>, from local Piper voices, chosen under <b>Voices</b> on the Crew screen, with a pace and ▶ Play to try one.</li>
+<li><b>Who speaks:</b> the first officer answers comms, each crew member answers their Deck chat, and new crew notes are announced, except in quiet hours.</li>
+<li><b>Escape</b> stops a sentence, and <b>Voice on</b> switches speaking off for a screen.</li></ul>
+<h2>The big screen</h2>
+<div class="mock"><div class="bar"><i></i><i></i><i></i><span>127.0.0.1:4317/#screen</span></div><div class="screen" style="padding:22px 26px;gap:14px">
+<div class="head"><div><div class="where">The ship · 21:42</div><div class="repo" style="font-size:26px">3 need you</div></div><div class="r"><span class="pill mint">● Listening</span></div></div>
+<div class="two"><div class="pnl"><h4>Needs you</h4><div class="row"><span class="pill coral">shop</span><span class="grow dim">Base branch fails Build</span></div><div class="row"><span class="pill amber">api</span><span class="grow dim">#52 waits for your merge</span></div></div>
+<div class="pnl"><h4>Systems</h4><div class="row"><span class="pill mint">mobile</span><span class="grow dim">2 agents building</span></div><div class="row"><span class="pill">docs</span><span class="grow dim">Quiet</span></div></div></div>
+<div class="pnl" style="text-align:center;font-size:20px;padding:16px"><span class="dim">Crew lead:</span> Merge api #52, "Rate limits per key"? Merging cannot be undone. <b style="color:var(--amber)">Say confirm or cancel.</b></div>
+</div></div><p class="caption">The big screen on a projector: no sidebar, everything sized to the room, comms as large captions.</p>
+<ul class="points">
+<li><b>For a projector or a TV across the room:</b> the crew at their stations, what needs you, every system, the ship's log and comms as large captions. "Computer, show the big screen" opens it, and "show the bridge" goes back.</li>
+<li><b>No mouse needed.</b> <b>F</b> fills the display. Hold <b>B</b> or <b>.</b>, the black-screen button of most presenter clickers, to talk.</li></ul>
+<p class="note">Voice is optional; the <a href="https://github.com/jmoore6364/agent-pipeline#comms-and-voice">README</a> says how to set it up. Screens on this site are drawn for illustration, with made-up repos and stories.</p>
+<div class="next"><span><a href="deck.html">&larr; Deck</a></span><span><a href="batch.html">How a batch runs &rarr;</a></span></div>
+</main></body></html>
