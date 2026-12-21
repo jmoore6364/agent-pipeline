@@ -141,6 +141,12 @@ const SCREEN_WORDS = { 'big screen': 'screen', big: 'screen', main: 'screen', vi
 export function quickMatch(text, repos) {
   const t = text.toLowerCase().replace(/[.!?]+$/, '').replace(/\s+/g, ' ').trim()
   let m
+  // A name alone ("the deck", "peach", "big screen") is a place to go.
+  if ((m = /^(?:the |my )?([a-z0-9 -]+?)(?: screen| system| page)?(?: please)?$/.exec(t)) && t.split(' ').length <= 3) {
+    if (SCREEN_WORDS[m[1]]) return { id: 'open', args: { screen: SCREEN_WORDS[m[1]] } }
+    const repo = repoByWord(m[1], repos)
+    if (repo) return { id: 'open', args: { screen: 'system', repo: repo.name } }
+  }
   if ((m = /^(?:show|open|see|view|display|bring up|pull up|put up|go to|switch to|on screen|take me to|take us to)(?: me| us)?(?: the)? ([a-z0-9 -]+?)(?: screen| system| page)?(?: on screen| please)?$/.exec(t))) {
     if (SCREEN_WORDS[m[1]]) return { id: 'open', args: { screen: SCREEN_WORDS[m[1]] } }
     const repo = repoByWord(m[1], repos)
@@ -277,7 +283,9 @@ export async function hear(raw, { ship, dispatch, ask, officer = 'First officer'
       const later = readComms()
       later.busy = null
       const ran = await run(out.commands || [], later, ship, dispatch)
-      entry = { text: [out.reply, ran.text].filter(Boolean).join(' '), view: ran.view, did: ran.did, costUsd: out.costUsd }
+      // The officer often says it is opening the screen already: "On screen." after that is noise.
+      const extra = ran.text === 'On screen.' && out.reply ? '' : ran.text
+      entry = { text: [out.reply, extra].filter(Boolean).join(' '), view: ran.view, did: ran.did, costUsd: out.costUsd }
       later.messages.push({ from: 'ship', who: officer, at: now(), ...entry })
       saveComms(later)
     } catch (error) {
@@ -321,7 +329,8 @@ async function run(commands, c, ship, dispatch) {
       said.push(`${cmd.id} did not work: ${firstLine(error)}`)
     }
   }
-  return { text: said.join(' ') || (view ? 'On screen.' : ''), view, did }
+  // Each line once: two screens opened in one go are not "On screen. On screen."
+  return { text: [...new Set(said)].join(' ') || (view ? 'On screen.' : ''), view, did }
 }
 
 const firstLine = (error) => String(error?.message || error).split('\n')[0]
@@ -414,7 +423,7 @@ Screens for open: ${SCREENS.join(', ')} (screen is the big screen, for the proje
 
 The crew below stand at stations on the Deck: when the captain names a station ("science", "engineering", "operations"), they mean the crew member at it, not a system. Ask a crew member something with crew-ask.
 ${spoken ? `\nThe captain spoke this; it reached you through speech recognition, which mishears names and small words ("musicians" for Musicianist, "see" for "show"). Read it as what they most likely meant, using the names below. When two readings are both likely and the difference matters, ask which they meant, in a few words.\n` : ''}
-When the captain asks a question, answer it from the ship below and give no commands. When they ask for something, give the commands and say briefly what you are doing. When it is unclear which system or number they mean, ask instead of guessing. Never invent pull request or story numbers.
+When the captain asks a question, answer it from the ship below and give no commands. When they ask for something, give the commands and say briefly what you are doing. Showing a screen changes nothing, so when the captain most likely wants to see something, open it without asking ("free the deck" is "view the deck"). For anything that changes something, when it is unclear which system or number they mean, ask instead of guessing. Never invent pull request or story numbers.
 
 # The ship now
 \`\`\`json

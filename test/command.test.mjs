@@ -180,3 +180,11 @@ test('the big screen opens by voice', () => {
   assert.deepEqual(quickMatch('show the big screen', repos), { id: 'open', args: { screen: 'screen' } })
   assert.deepEqual(quickMatch('open the main screen', repos), { id: 'open', args: { screen: 'screen' } })
 })
+
+test('a name alone is a place to go', () => {
+  assert.deepEqual(quickMatch('The deck.', repos), { id: 'open', args: { screen: 'deck' } })
+  assert.deepEqual(quickMatch('peach', repos), { id: 'open', args: { screen: 'system', repo: 'jmoore6364/peach' } })
+  assert.deepEqual(quickMatch('big screen', repos), { id: 'open', args: { screen: 'screen' } })
+  assert.equal(quickMatch('the weather', repos), null)
+  assert.equal(quickMatch('yes already', repos), null)
+})

@@ -1284,8 +1284,24 @@ const PHANTOM = /^\W*(thank you|thanks for watching|you|bye|okay|\.+)?\W*$/i
  * wake word) and 'ptt' (push to talk) act on anything.
  */
 const heardTimes = []
+const HEARD_LOG = path.join(HOME, 'voice', 'heard.jsonl')
+
+/** Every utterance and what became of it, kept on this computer, so a miss can be looked into. */
+function logHeard(entry) {
+  try {
+    const lines = existsSync(HEARD_LOG) ? readFileSync(HEARD_LOG, 'utf8').split('\n').filter(Boolean).slice(-299) : []
+    lines.push(JSON.stringify({ at: new Date().toISOString(), ...entry }))
+    writeFileSync(HEARD_LOG, `${lines.join('\n')}\n`)
+  } catch {}
+}
 
 async function heardAloud(pcm, mode) {
+  const out = await heardAloudInner(pcm, mode)
+  logHeard({ mode, text: out.text, ms: out.ms, seconds: Math.round((pcm.length / 32000) * 10) / 10, outcome: out.heard ? 'acted' : out.awake ? 'woke' : out.echo ? 'echo' : out.paused ? 'paused' : out.text ? 'no wake word' : 'nothing' })
+  return out
+}
+
+async function heardAloudInner(pcm, mode) {
   // The ship's own names, so Whisper hears "Musicianist", not "musicians".
   const crew = listAgents().filter((a) => !a.broken)
   const hints = ['Captain to bridge', 'Computer', ...repos().map((r) => shortName(r.name)), ...crew.map((a) => a.name), ...crew.map((a) => STATIONS[a.id])]

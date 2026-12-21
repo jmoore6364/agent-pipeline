@@ -18,7 +18,7 @@ test('wake words, however Whisper punctuates them', () => {
 test('speech without a wake word is not for the ship', () => {
   assert.equal(wakeOf('Show peach.'), null)
   assert.equal(wakeOf('My computer is slow'), null)
-  assert.equal(wakeOf('Computers are fun'), null)
+  assert.equal(wakeOf('Computing the total'), null)
 })
 
 const { cleanSpeech, quietNow, speechSettings, voiceFor } = await import('../src/voice.mjs')
@@ -63,7 +63,7 @@ test('wake words are matched by how they sound', () => {
   assert.deepEqual(wakeOf('Captain tabridge, show peach'), { wake: 'Captain to bridge', rest: 'show peach' })
   assert.deepEqual(wakeOf('Kept in to bridge. Status.'), { wake: 'Captain to bridge', rest: 'Status.' })
   assert.deepEqual(wakeOf('Compute her, show dojo'), { wake: 'Computer', rest: 'show dojo' })
-  assert.equal(wakeOf('Computers are fun'), null)
+  assert.equal(wakeOf('Computing the total'), null)
   assert.equal(wakeOf('Show peach.'), null)
 })
 
@@ -75,4 +75,11 @@ test('names are matched by how they sound, and not guessed when two are as close
   assert.equal(closest('activity platform', names), 'activityplatform')
   assert.equal(closest('weather', names), null)
   assert.equal(closest('bat', ['cat', 'hat']), null)
+})
+
+test('"Computer" however it comes out: with a filler first, or as "Computer\'s"', () => {
+  assert.deepEqual(wakeOf("Computer's show the deck"), { wake: 'Computer', rest: 'show the deck' })
+  assert.deepEqual(wakeOf('Hey computer, show peach'), { wake: 'Computer', rest: 'show peach' })
+  assert.deepEqual(wakeOf('OK, captain to bridge. Status.'), { wake: 'Captain to bridge', rest: 'Status.' })
+  assert.equal(wakeOf('So the deck'), null)
 })

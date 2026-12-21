@@ -50,18 +50,25 @@ const WAKE = [
   { say: 'Captain on bridge', letters: 'captainonbridge' },
   { say: 'Computer', letters: 'computer' }
 ]
-// Real words that sound like "computer" but are not a call to the ship.
-const NOT_WAKE = new Set(['computers', 'computing', 'computed', 'commute', 'compute'])
+// Real words that sound like "computer" but are not a call to the ship. Not "computers":
+// Whisper writes "Computer, show…" as "Computer's show…" often enough.
+const NOT_WAKE = new Set(['computing', 'computed', 'commute'])
+// What people say before a wake word without meaning anything by it.
+const FILLER = new Set(['hey', 'ok', 'okay', 'oh', 'uh', 'um', 'so', 'and', 'hi', 'yo', 'alright', 'right'])
 
 /**
  * Whether what was said starts with a wake phrase, matched by sound ("Captain tabridge",
  * "compute her"), and what was said after it. Null when it does not.
  */
 export function wakeOf(text) {
-  const tokens = String(text || '').trim().split(/\s+/).filter(Boolean)
+  const all = String(text || '').trim().split(/\s+/).filter(Boolean)
+  // "Hey computer", "OK, captain to bridge": the filler is not part of the command.
+  let skip = 0
+  while (skip < 2 && skip < all.length - 1 && FILLER.has(flat(all[skip]))) skip++
+  const tokens = all.slice(skip)
   let found = null
   for (let k = 1; k <= Math.min(5, tokens.length); k++) {
-    const heard = flat(tokens.slice(0, k).join(''))
+    const heard = flat(tokens.slice(0, k).join('')).replace(/s$/, (m) => (k === 1 && flat(tokens[0]).length === 9 ? '' : m)) // computer's
     if (!heard) continue
     if (k === 1 && NOT_WAKE.has(heard)) continue
     for (const w of WAKE) {
@@ -69,7 +76,9 @@ export function wakeOf(text) {
       const sound = (ch) => (ch === 'k' ? 'c' : ch)
       if (sound(heard[0]) !== sound(w.letters[0])) continue
       const d = distance(heard, w.letters)
-      if (d <= allowed(w.letters.length) && (!found || d < found.d)) found = { k, d, wake: w.say }
+      // Closest wins, but a longer stretch nearly as close takes the whole phrase: "compute her"
+      // is one call, not "compute" and then "her".
+      if (d <= allowed(w.letters.length) && (!found || d < found.d || (k > found.k && d <= found.d + 1))) found = { k, d, wake: w.say }
     }
   }
   if (!found) return null
