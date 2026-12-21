@@ -381,6 +381,25 @@ agent what it would do and carries out nothing.
     agent-pipeline crew run steward --dry-run
     agent-pipeline crew board
 
+## Comms and voice
+
+The comms bar along the bottom of every screen runs the ship by talking to it (press `/` to type). Plain commands answer at once: "show peach", "open the bridge", "start the runner on dojo", "stop the coin-op runner", "merge dojo 809", "queue peach 12", "try coin-op 64". Anything else goes to the first officer (the crew lead's name, on a quick model), which sees a summary of every system and answers in a sentence or two, running commands when you ask for something. Commands run through the same routes as the buttons, with your authority. Anything that cannot be undone (stopping a runner, merging, sending back, switching the crew or the model) is read back and waits for "confirm" or "cancel".
+
+Voice is optional and stays on this computer: a local [faster-whisper](https://github.com/SYSTRAN/faster-whisper) model turns speech into text, and [Piper](https://github.com/OHF-Voice/piper1-gpl) voices speak. To set it up (an NVIDIA GPU makes it answer in well under a second; the CPU takes many seconds):
+
+```sh
+python -m venv ~/.agent-pipeline/voice/venv
+~/.agent-pipeline/voice/venv/Scripts/python -m pip install faster-whisper piper-tts nvidia-cublas-cu12 "nvidia-cudnn-cu12>=9,<10"
+```
+
+(`venv/bin/python` outside Windows; leave out the two NVIDIA packages without an NVIDIA GPU.) The model, about 1.5 GB, downloads the first time you speak. Then the comms bar shows **Listen**, which acts on what starts with "Computer" or "Captain to bridge" (saying just the wake words makes it take the next thing you say), and **Hold to talk** (or hold the `` ` `` key), which acts on anything said while held. What it heard is shown as a caption. Speech is matched by how it sounds, not how Whisper spelled it: "Captain tabridge" wakes the ship and "musicians" is Musicianist. Whisper is told the names of your systems, crew and stations, and the first officer knows it is reading speech, so it reads past a misheard word or asks which you meant.
+
+For voices, put Piper voices (each an `.onnx` file and its `.onnx.json`, from [rhasspy/piper-voices](https://huggingface.co/rhasspy/piper-voices)) in `~/.agent-pipeline/voice/voices`. The crew starts with `en_US-lessac-high` for the ship, `en_US-ryan-high` for the crew lead, `en_GB-cori-medium`, `en_GB-northern_english_male-medium`, `en_US-kristin-medium` and `en_GB-alba-medium` for the others, and gives crew added later a speaker of their own from the `en_GB-vctk-medium` pack; change any of them under **Voices** on the Crew screen, with ▶ Play to hear one. The first officer answers comms in its voice, each crew member answers its Deck chat in its own, and new crew notes are announced, except in quiet hours (22:00 to 07:00 unless you change them). **Voice on** switches speaking on or off for a screen; Escape stops a sentence. The mic does not listen while the ship speaks, and with the page open in several tabs, one listens and one speaks.
+
+### The big screen
+
+For a projector or a TV across the room, **Big screen** in the sidebar (or "Computer, show the big screen") shows the ship sized to the screen: the crew at their stations, what needs you, every system, the ship's log, and comms as large captions with read-backs you answer by saying "confirm" or "cancel". It needs no mouse. **F** fills the display. Hold **B** or **.**, the black-screen button of most presenter clickers, to talk. "Show the bridge" goes back.
+
 ## Auto-merge with a warning
 
 `autoMerge: 'low'` and `autoMerge: true` merge the moment checks pass, as above. The

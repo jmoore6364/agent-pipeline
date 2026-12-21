@@ -8,7 +8,7 @@
 import { createHash, randomBytes } from 'node:crypto'
 import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
 import path from 'node:path'
-import { HOME, agentEnv, ghAsync, pidAlive, readJson, record, repoPaths, repos, runAsync, runnerPid, settings, takeSlot, today, writeJson } from './core.mjs'
+import { HOME, agentEnv, crewMark, ghAsync, pidAlive, readJson, record, repoPaths, repos, runAsync, runnerPid, settings, takeSlot, today, writeJson } from './core.mjs'
 import { addEvidence } from './evidence.mjs'
 import { addProposals, proposals } from './knowledge.mjs'
 import { perUsd, planStop } from './plan-usage.mjs'
@@ -17,6 +17,7 @@ export const CREW_DIR = path.join(HOME, 'crew')
 const BOARD_FILE = path.join(CREW_DIR, 'board.json')
 const PENDING_FILE = path.join(CREW_DIR, 'pending.json')
 const STATE_FILE = path.join(CREW_DIR, 'state.json')
+const CHATS_DIR = path.join(CREW_DIR, 'chats')
 
 export const TRIGGERS = {
   'base-broken': 'A runner stops on a failing base branch',
@@ -35,6 +36,7 @@ export const TRIGGERS = {
 /** What an agent may ask for. Reading and posting notes are always allowed. */
 export const ACTIONS = {
   comment: 'Comment on issues',
+  'story-note': 'Leave notes for pipeline agents',
   label: 'Label and queue stories',
   propose: 'Add proposals',
   runner: 'Start and stop runners',
@@ -59,7 +61,8 @@ const THREAD_LIMIT = 3 // replies before a thread closes
 const NOTE_DAYS = 7
 const MIN_GAP_MS = 10 * 60 * 1000 // no agent wakes twice within this, whatever happens
 
-const perms = (o) => ({ comment: 'never', label: 'never', propose: 'never', runner: 'never', config: 'never', fix: 'never', merge: 'never', ...o })
+// Every action starts at never: one added later is never on until someone allows it.
+const perms = (o) => ({ ...Object.fromEntries(Object.keys(ACTIONS).map((k) => [k, 'never'])), ...o })
 
 export const TEMPLATES = {
   steward: {
@@ -296,7 +299,7 @@ const saveBoard = (notes) => writeJson(BOARD_FILE, notes.slice(-500))
  * Posts a note. A capped agent, a thread past its replies, or an exact repeat of
  * an open note is refused with the reason.
  */
-export function postNote({ from, to = 'you', kind = 'finding', repo = '', says, evidence = [], re = null }, now = Date.now()) {
+export function postNote({ from, to = 'you', kind = 'finding', repo = '', says, evidence = [], re = null, inChat = false }, now = Date.now()) {
   const text = String(says || '').trim().slice(0, 1200)
   if (!text) throw new Error('A note needs something to say.')
   const notes = board(now)
@@ -328,7 +331,9 @@ export function postNote({ from, to = 'you', kind = 'finding', repo = '', says, 
     says: text,
     evidence: list(evidence).slice(0, 8).map((e) => e.slice(0, 300)),
     thread,
-    status: 'open'
+    status: 'open',
+    // Posted while answering you in chat: the answer already said it, so it is not read out again.
+    ...(inChat ? { inChat: true } : {})
   }
   notes.push(note)
   saveBoard(notes)
@@ -379,6 +384,8 @@ export function describeAction(a) {
       return `Note for ${a.to || 'you'}${a.repo ? ` on ${a.repo}` : ''}: ${String(a.says || a.body || '').slice(0, 200)}`
     case 'comment':
       return `Comment on ${a.repo} #${a.issue}: ${String(a.body || '').slice(0, 140)}`
+    case 'story-note':
+      return `Note for the agents on ${a.repo} #${a.issue}: ${String(a.body || '').slice(0, 140)}`
     case 'label':
       return `${a.repo} #${a.issue}: ${[...(a.add || []).map((l) => `add ${l}`), ...(a.remove || []).map((l) => `remove ${l}`)].join(', ')}`
     case 'propose':
@@ -399,8 +406,15 @@ export async function doAction(a, hooks = {}) {
   const repo = repos().find((r) => r.name === a.repo)
   if (!repo) throw new Error(`Unknown repo ${a.repo}.`)
   switch (a.type) {
+    // Both are marked, so the pipeline never mistakes them for the owner's own notes.
     case 'comment':
-      await ghAsync(repo.path, ['issue', 'comment', String(Number(a.issue)), '--body', `${String(a.body).slice(0, 4000)}\n\n_From the ${a.agentName || 'crew'} agent._`])
+      await ghAsync(repo.path, ['issue', 'comment', String(Number(a.issue)), '--body', `${crewMark('comment', a.agent)}\n${String(a.body).slice(0, 4000)}\n\n_From the ${a.agentName || 'crew'} agent._`])
+      return
+    case 'story-note':
+      await ghAsync(repo.path, [
+        'issue', 'comment', String(Number(a.issue)), '--body',
+        `${crewMark('note', a.agent)}\n${String(a.body).slice(0, 2000)}\n\n_A note for the pipeline's agents from the ${a.agentName || 'crew'} agent. They read it at their next stage, as advice: the story and your notes come first._`
+      ])
       return
     case 'label': {
       const args = ['issue', 'edit', String(Number(a.issue))]
@@ -468,7 +482,7 @@ export function crewSummary() {
   return {
     enabled: Boolean(settings().crewEnabled),
     running: s.running,
-    agents: listAgents().map((a) => ({ ...a, ...(s.agents[a.id] || {}), file: fileOf(a.id) })),
+    agents: listAgents().map((a) => ({ ...a, ...(s.agents[a.id] || {}), file: fileOf(a.id), chatting: !a.broken && Boolean(chatOf(a.id).busy) })),
     board: board(),
     pending: pending().filter((p) => p.status === 'waiting'),
     recent: pending().filter((p) => p.status !== 'waiting').slice(-20).reverse(),
@@ -538,7 +552,7 @@ export const OUTPUT_SCHEMA = {
         type: 'object',
         required: ['type'],
         properties: {
-          type: { enum: ['note', 'comment', 'label', 'propose', 'runner', 'config', 'fix'] },
+          type: { enum: ['note', 'comment', 'story-note', 'label', 'propose', 'runner', 'config', 'fix'] },
           repo: { type: 'string', description: 'owner/name, as in the context' },
           issue: { type: 'integer' },
           body: { type: 'string' },
@@ -579,6 +593,8 @@ You do not run commands or change files. You may read files under the repos and 
 
 ${levels}
 - note (post to the crew board): always
+
+A story-note (repo, issue, body) is advice for the pipeline's agents building that story: they read it at the start of their next stage (plan, build, or a fix round) and nothing is interrupted. It cannot change the story or its acceptance criteria, and the reviewer never sees it, so use it to point at things the agents would miss: a file, a helper, a past failure, how the tests run. Keep it short and specific.
 
 A fix (repo and why) starts a code agent on a branch of the repo's base branch with what failed; the pipeline runs the setup and every check on its work and opens a pull request only if they pass, and says how it went on the board. Ask for one only for a base branch that fails setup or a check.
 
@@ -701,7 +717,7 @@ async function wake(id, { reason = 'you asked it to run', dryRun = false, hooks 
 }
 
 /** Checks each action against the agent's permissions and does, queues or refuses it. */
-export async function carryOut(agent, actions, askers = [], hooks = {}) {
+export async function carryOut(agent, actions, askers = [], hooks = {}, { inChat = false } = {}) {
   const results = []
   for (const raw of actions) {
     const a = { ...raw, agent: agent.id, agentName: agent.name }
@@ -712,14 +728,14 @@ export async function carryOut(agent, actions, askers = [], hooks = {}) {
       }
       const level = levelFor(agent, a.type, askers)
       if (a.type === 'note') {
-        const note = postNote({ from: agent.id, to: a.to || 'you', kind: a.kind, repo: a.repo, says: a.says || a.body, evidence: a.evidence, re: a.re })
+        const note = postNote({ from: agent.id, to: a.to || 'you', kind: a.kind, repo: a.repo, says: a.says || a.body, evidence: a.evidence, re: a.re, inChat })
         track(agent.id, 'notes')
         results.push({ outcome: 'posted', text: `Note for ${note.to}: ${note.says.slice(0, 140)}` })
       } else if (level === 'never') {
         track(agent.id, 'refused')
         results.push({ outcome: 'refused', text })
       } else if (level === 'watch') {
-        postNote({ from: agent.id, to: 'you', kind: 'finding', repo: a.repo, says: `Would have: ${text}${a.why ? `. Why: ${a.why}` : ''}`.slice(0, 1200) })
+        postNote({ from: agent.id, to: 'you', kind: 'finding', repo: a.repo, says: `Would have: ${text}${a.why ? `. Why: ${a.why}` : ''}`.slice(0, 1200), inChat })
         results.push({ outcome: 'noted', text })
       } else if (level === 'ask') {
         const all = pending()
@@ -860,3 +876,114 @@ export function clearStaleRun(alive) {
 }
 
 export const contentHash = (a) => createHash('sha1').update(formatAgent(a)).digest('hex').slice(0, 8)
+
+// ---------------------------------------------------------------- chatting with an agent
+
+const chatFile = (id) => path.join(CHATS_DIR, `${slug(id)}.json`)
+const CHAT_KEEP = 200
+
+/** A crew agent's chat with you: { messages: [{ from: 'you' | 'agent', text, at, results? }], busy } */
+export function chatOf(id) {
+  const chat = readJson(chatFile(id), { messages: [], busy: null })
+  // A message whose run died (the UI restarted, say) is not waited for forever.
+  if (chat.busy && (!pidAlive(chat.busy.pid) || Date.now() - Date.parse(chat.busy.at) > 20 * 60_000)) chat.busy = null
+  return chat
+}
+
+const saveChat = (id, chat) => {
+  mkdirSync(CHATS_DIR, { recursive: true })
+  writeJson(chatFile(id), { ...chat, messages: chat.messages.slice(-CHAT_KEEP) })
+}
+
+/** Which agents are answering a chat message now. */
+export const chatting = () => listAgents().filter((a) => !a.broken && chatOf(a.id).busy).map((a) => a.id)
+
+export const CHAT_SCHEMA = {
+  type: 'object',
+  required: ['reply', 'actions'],
+  properties: {
+    reply: { type: 'string', description: 'What you say back to the owner: plain words, short.' },
+    actions: OUTPUT_SCHEMA.properties.actions
+  }
+}
+
+export function chatPrompt(agent, context, crew, messages) {
+  const earlier = messages.slice(0, -1).slice(-20)
+  const said = messages.at(-1)
+  return `${crewPrompt(agent, context, [], crew, 'the owner is talking to you in a chat')}
+# This is a chat
+
+The owner is talking to you directly. Answer in \`reply\`: plain words, short, as yourself. Add actions only when the owner asks for something or agrees to one you suggested; each is checked against your permissions as above, and the owner sees what became of it. When something is not yours to do, say so and say who could.
+
+${earlier.length ? `# The conversation so far\n\n${earlier.map((m) => `${m.from === 'you' ? 'Owner' : agent.name}: ${m.text}${m.results?.length ? `\n(What became of your actions: ${m.results.map((r) => `${r.outcome}: ${r.text}`).join('; ')})` : ''}`).join('\n\n')}\n\n` : ''}# The owner's new message
+
+${said.text}
+`
+}
+
+/**
+ * Sends the owner's message to a crew agent and waits for its answer. The agent
+ * reads only, as on a wake, and the actions it asks for go through carryOut: its
+ * permissions and trust apply to a chat exactly as to a scheduled run.
+ */
+export async function chatAgent(id, text, hooks = {}) {
+  const agent = getAgent(id)
+  if (!agent) throw new Error(`No agent called ${id}.`)
+  const said = String(text || '').trim().slice(0, 4000)
+  if (!said) throw new Error('Write a message first.')
+  const chat = chatOf(id)
+  if (chat.busy) throw new Error(`${agent.name} is still answering.`)
+  const s = crewState()
+  const spentWindow = (s.agents[agent.id]?.spend || []).filter((e) => e.at > Date.now() - 5 * 3600_000).reduce((x, e) => x + e.usd, 0)
+  const left = shareUsd(agent) - spentWindow
+  if (left < 0.1) throw new Error(`${agent.name} has used its share of this 5-hour window.`)
+
+  chat.messages.push({ from: 'you', text: said, at: new Date().toISOString() })
+  chat.busy = { pid: process.pid, at: new Date().toISOString() }
+  saveChat(id, chat)
+  emit('chat', { agent: id })
+  let release = null
+  try {
+    while (!(release = takeSlot())) await new Promise((r) => setTimeout(r, 2000))
+    const crew = listAgents().filter((a) => !a.broken)
+    const context = await gatherContext(agent)
+    const addDirs = [...new Set(context.flatMap((c) => [c.path, repoPaths(c.repo).dir]))]
+    const cliArgs = [
+      '-p', '--output-format', 'json', '--json-schema', JSON.stringify(CHAT_SCHEMA),
+      '--permission-mode', 'dontAsk', '--tools', 'Read,Glob,Grep', '--allowedTools', 'Read,Glob,Grep',
+      '--max-budget-usd', String(Math.max(0.25, Math.min(2, left))),
+      '--model', agent.model
+    ]
+    for (const d of addDirs) cliArgs.push('--add-dir', d)
+    const result = await runAsync('claude', cliArgs, { cwd: CREW_DIR, input: chatPrompt(agent, context, crew, chat.messages), baseEnv: agentEnv(), timeoutMs: 10 * 60 * 1000 })
+    let parsed
+    try {
+      parsed = JSON.parse(result.stdout)
+    } catch {
+      throw new Error(`${agent.name} returned nothing: ${result.out.trim().split('\n').slice(-2).join(' ')}`)
+    }
+    const costUsd = parsed.total_cost_usd || 0
+    record(costUsd)
+    const st = crewState()
+    const entry = (st.agents[agent.id] ||= {})
+    entry.spend = [...(entry.spend || []).filter((e) => e.at > Date.now() - 8 * 86400_000), { at: Date.now(), usd: costUsd }]
+    saveState(st)
+    if (parsed.is_error || !parsed.structured_output) throw new Error(`${agent.name} could not answer: ${String(parsed.result || parsed.subtype).slice(0, 300)}`)
+    const out = parsed.structured_output
+    const results = await carryOut(agent, out.actions || [], [], hooks, { inChat: true })
+    const done = chatOf(id)
+    done.messages.push({ from: 'agent', text: String(out.reply || '').slice(0, 4000), at: new Date().toISOString(), costUsd, results: results.map((r) => ({ outcome: r.outcome, text: r.text })) })
+    done.busy = null
+    saveChat(id, done)
+    return done
+  } catch (error) {
+    const failed = chatOf(id)
+    failed.messages.push({ from: 'agent', text: '', error: String(error.message).split('\n')[0], at: new Date().toISOString() })
+    failed.busy = null
+    saveChat(id, failed)
+    throw error
+  } finally {
+    release?.()
+    emit('chat', { agent: id })
+  }
+}

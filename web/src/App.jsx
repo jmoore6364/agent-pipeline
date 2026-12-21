@@ -1,26 +1,32 @@
 import { AnimatePresence, motion } from 'motion/react'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { get, listen, post } from './api.js'
+import Comms from './Comms.jsx'
 import { attention, chatBus, notable, parseLog } from './lib.js'
 import { Button, ConfirmButton, Dot, Pill } from './ui.jsx'
 import Agents from './views/Agents.jsx'
 import Approvals from './views/Approvals.jsx'
 import Bridge from './views/Bridge.jsx'
 import Crew from './views/Crew.jsx'
+import Deck from './views/Deck.jsx'
 import Evals from './views/Evals.jsx'
 import Limits from './views/Limits.jsx'
 import Memory from './views/Memory.jsx'
 import Proposals from './views/Proposals.jsx'
 import Queue from './views/Queue.jsx'
 import Runs from './views/Runs.jsx'
+import Screen from './views/Screen.jsx'
+import Ship from './views/Ship.jsx'
 import Skills from './views/Skills.jsx'
 import Usage from './views/Usage.jsx'
 
 const VIEWS = [
-  { id: 'bridge', name: 'Bridge', view: Bridge },
+  { id: 'bridge', name: 'Bridge', view: Ship, ship: true },
+  { id: 'system', name: 'System', view: Bridge },
   { id: 'queue', name: 'Queue', view: Queue },
   { id: 'approvals', name: 'Approvals', view: Approvals },
   { id: 'agents', name: 'Agents', view: Agents },
+  { id: 'deck', name: 'Deck', view: Deck, ship: true },
   { id: 'crew', name: 'Crew', view: Crew },
   { id: 'skills', name: 'Skills', view: Skills },
   { id: 'memory', name: 'Memory', view: Memory },
@@ -28,7 +34,9 @@ const VIEWS = [
   { id: 'usage', name: 'Usage', view: Usage },
   { id: 'evals', name: 'Evals', view: Evals },
   { id: 'runs', name: 'Runs', view: Runs },
-  { id: 'limits', name: 'Limits', view: Limits }
+  { id: 'limits', name: 'Limits', view: Limits },
+  // For the projector: no sidebar, sized to the screen, run by voice.
+  { id: 'screen', name: 'Big screen', view: Screen, ship: true, full: true }
 ]
 
 const TOAST_EDGE = { mint: 'border-mint', amber: 'border-amber', coral: 'border-coral', cyan: 'border-cyan' }
@@ -363,7 +371,9 @@ export default function App() {
           })
           n.onclick = () => {
             window.focus()
-            location.hash = 'bridge'
+            // Opens the system it came from.
+            setRepoName(item.repo.name)
+            location.hash = 'system'
             n.close()
           }
         }
@@ -402,9 +412,20 @@ export default function App() {
   const View = current.view
 
   const runner = (action) => post('runner', { repo: repo.name, action }).catch(fail)
+  // From the Bridge, picking a system opens its screen; elsewhere it changes the system shown.
+  const openSystem = (name) => {
+    setRepoName(name)
+    if (current.ship) location.hash = 'system'
+  }
+  // Where comms says to go: a screen, and for a system's screen which system.
+  const go = useCallback((to) => {
+    if (to.repo) setRepoName(to.repo)
+    location.hash = to.screen
+  }, [])
 
   return (
     <div className="flex min-h-full flex-wrap items-stretch">
+      {!current.full && (
       <nav aria-label="Sections" className="box-border flex flex-1 basis-52 flex-col gap-5 border-r border-line bg-deck px-4 py-6">
         <div className="flex items-center gap-3">
           <Logo />
@@ -431,20 +452,22 @@ export default function App() {
           ))}
         </div>
         <div className="flex flex-col gap-2.5 rounded-md border border-line bg-panel p-3.5">
-          <span className="label">Repositories</span>
-          {state?.repos.length === 0 && <span className="text-xs text-dim">None yet. Add one below.</span>}
+          <span className="label">Systems</span>
+          {state?.repos.length === 0 && <span className="text-xs text-dim">None yet. Add a repository below.</span>}
           {state?.repos.map((r) => (
             <button
               key={r.name}
               type="button"
-              onClick={() => setRepoName(r.name)}
-              aria-pressed={repo?.name === r.name}
+              onClick={() => openSystem(r.name)}
+              aria-pressed={!current.ship && repo?.name === r.name}
               className={`flex min-h-11 items-center gap-2 rounded border bg-transparent px-2 text-left font-mono text-xs ${
-                repo?.name === r.name ? 'border-cyan text-text' : 'border-transparent text-dim hover:border-edge'
+                !current.ship && repo?.name === r.name ? 'border-cyan text-text' : 'border-transparent text-dim hover:border-edge'
               }`}
             >
               <Dot tone={r.runnerPid ? 'mint' : 'off'} pulse={Boolean(r.runnerPid)} />
-              <span className="min-w-0 break-all">{r.name}</span>
+              <span className="min-w-0 truncate" title={r.name}>
+                {r.name.split('/').pop()}
+              </span>
             </button>
           ))}
           <AddRepo
@@ -471,16 +494,25 @@ export default function App() {
           Open the classic page
         </a>
       </nav>
+      )}
 
-      <main className="box-border flex min-w-0 flex-[999] basis-[560px] flex-col gap-5 px-7 pt-6 pb-10">
+      <main className={`box-border flex min-w-0 flex-[999] basis-[560px] flex-col ${current.full ? 'h-screen gap-0 overflow-hidden' : 'gap-5 px-7 pt-6 pb-0'}`}>
+        {!current.full && (
         <header className="flex flex-wrap items-center gap-x-5 gap-y-3">
           <div className="flex flex-1 basis-72 flex-col gap-1">
             <span className={`text-xs tracking-[0.2em] ${linked ? 'text-cyan' : 'text-coral'}`}>
               {current.name.toUpperCase()} · {linked ? 'LIVE' : 'RECONNECTING'}
             </span>
-            <h1 className="m-0 text-3xl font-bold tracking-[0.04em]">{repo ? repo.name : 'No repository yet'}</h1>
+            <h1 className="m-0 text-3xl font-bold tracking-[0.04em]">
+              {current.id === 'deck' ? 'The crew' : current.ship ? `The ship · ${state?.repos.length || 0} ${state?.repos.length === 1 ? 'system' : 'systems'}` : repo ? repo.name : 'No repository yet'}
+            </h1>
           </div>
-          {repo && (
+          {current.ship && alerts === 'default' && (
+            <Button tone="amber" onClick={() => Notification.requestPermission().then(setAlerts)}>
+              Turn on desktop alerts
+            </Button>
+          )}
+          {repo && !current.ship && (
             <div className="flex flex-wrap items-center gap-2">
               <Pill tone={repo.runnerPid ? 'mint' : 'plain'}>
                 <Dot tone={repo.runnerPid ? 'mint' : 'off'} pulse={Boolean(repo.runnerPid)} />
@@ -506,34 +538,36 @@ export default function App() {
             </div>
           )}
         </header>
+        )}
 
         {!state && <p className="text-dim">Connecting to the local server…</p>}
-        {state && repo && !repo.configFound && (
+        {state && repo && !current.ship && !repo.configFound && (
           <p className="m-0 rounded-md border border-amber px-4 py-3 text-sm text-amber">
             This repo has no agent-pipeline.config.mjs, so a runner cannot start. Run `agent-pipeline init` in it.
           </p>
         )}
-        {state && repo?.error && (
+        {state && !current.ship && repo?.error && (
           <p className="m-0 rounded-md border border-coral px-4 py-3 text-sm text-coral">GitHub could not be read: {repo.error}</p>
         )}
 
         {state && (
           <AnimatePresence mode="wait">
             <motion.div
-              key={`${current.id}-${repo?.name}`}
+              key={current.ship ? current.id : `${current.id}-${repo?.name}`}
               initial={{ opacity: 0, y: 8 }}
               animate={{ opacity: 1, y: 0 }}
               exit={{ opacity: 0 }}
               transition={{ duration: 0.18 }}
-              className="flex min-w-0 flex-col gap-5"
+              className={`flex min-w-0 flex-col gap-5 ${current.full ? 'min-h-0 flex-1' : ''}`}
             >
-              <View state={state} repo={repo} fail={fail} toast={toast} />
+              <View state={state} repo={repo} fail={fail} toast={toast} openSystem={openSystem} />
             </motion.div>
           </AnimatePresence>
         )}
+        {state && <Comms comms={state.comms} crew={state.crew} voice={state.voice} fail={fail} go={go} big={Boolean(current.full)} />}
       </main>
 
-      <div aria-live="polite" className="pointer-events-none fixed right-5 bottom-5 z-50 flex w-[min(380px,calc(100vw-40px))] flex-col gap-2">
+      <div aria-live="polite" className="pointer-events-none fixed right-5 bottom-44 z-50 flex w-[min(380px,calc(100vw-40px))] flex-col gap-2">
         <AnimatePresence>
           {toasts.map((t) => (
             <motion.div

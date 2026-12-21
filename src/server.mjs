@@ -22,7 +22,9 @@ import { deleteSession, getSession, listMessages, listSessions } from './db.mjs'
 import { approvalsFor, evidenceState, noteEvidence } from './approvals.mjs'
 import { autoMergeTick, holdMerge, mergeSoon, plannedMerge, reasonText } from './automerge.mjs'
 import { baseFix, fixPrompt, startBaseFix } from './basefix.mjs'
-import { clearStaleRun, closeNote, crewSummary, crewTick, decidePending, deleteAgent, eventsBetween, getAgent, listAgents, observe, onCrewEvent, postNote, runAgent, saveAgent, seedCrew } from './crew.mjs'
+import { chatAgent, chatOf, clearStaleRun, closeNote, crewSummary, crewTick, decidePending, deleteAgent, eventsBetween, getAgent, listAgents, observe, onCrewEvent, postNote, runAgent, saveAgent, seedCrew } from './crew.mjs'
+import { STATIONS, askOfficer, commsState, echoOf, hear, readComms, shipPicture } from './command.mjs'
+import { cleanSpeech, quietNow, speechSettings, stopEars, synthesize, transcribe, voiceFor, voiceList, voiceStatus, wakeOf, warmEars } from './voice.mjs'
 import { discordStatus, forgetToken, openThread, refreshCommands, saveToken, say, sendTest, sendTo, startDiscord, startPairing, stopDiscord } from './discord.mjs'
 import { answerMessage, chatOpening, costText, lookCap, guessRepo, lookById, lookByThread, lookRunning, lookToProposal, lookToStory, newLook, runLook, setLook } from './look.mjs'
 import { EVENT_KINDS, cleanDiscord, digestTick, discordSettings, notify, notifyState } from './notify.mjs'
@@ -872,6 +874,11 @@ function state() {
     ledger: readJson(path.join(HOME, 'ledger.json'), {}),
     plan: { ...planUsage(), tap: tapState() },
     crew: crewSummary(),
+    comms: commsState(),
+    voice: (() => {
+      const speech = speechSettings(settings().speech)
+      return { ...voiceStatus(), voices: voiceList(), speech, quiet: quietNow(speech) }
+    })(),
     discord: { ...discordStatus(), settings: discordSettings(), kinds: EVENT_KINDS, ...notifyState() },
     modes: MODES,
     repos: repos().map((repo) => {
@@ -1233,12 +1240,93 @@ async function crewAction(body) {
       return closeNote(body.id)
     case 'decide':
       return decidePending(body.id, Boolean(body.approve), crewHooks)
+    case 'chat': {
+      // Answers at once; the reply lands in the chat (and the state) when the agent is done.
+      if (!getAgent(body.id)) throw new Error('No such agent.')
+      if (chatOf(body.id).busy) throw new Error('It is still answering.')
+      chatAgent(body.id, body.text, crewHooks)
+        .catch((error) => console.error(`Crew chat ${body.id}: ${error.message}`))
+        .finally(pushState)
+      return { started: true }
+    }
+    case 'chat-read':
+      return chatOf(String(body.id || ''))
     default:
       throw new Error('Unknown action.')
   }
 }
 
 // ---------------------------------------------------------------- http
+
+/** The raw bytes of a request, for audio. */
+function readBytes(req, limit) {
+  return new Promise((resolve, reject) => {
+    const chunks = []
+    let size = 0
+    req.on('data', (chunk) => {
+      size += chunk.length
+      if (size > limit) {
+        reject(new Error('That clip is too long.'))
+        req.destroy()
+      } else chunks.push(chunk)
+    })
+    req.on('end', () => resolve(Buffer.concat(chunks)))
+    req.on('error', reject)
+  })
+}
+
+// What Whisper tends to "hear" in a quiet room: never a command.
+const PHANTOM = /^\W*(thank you( (so much|very much|for watching))?|thanks( for watching)?|you|bye( bye)?|okay|oh|so|hmm+|um+|uh+|please subscribe|subscribe|\.+)?\W*$/i
+
+/**
+ * Something said aloud. `mode` is how the page was listening: 'wake' acts only on what
+ * starts with a wake word ("Computer", "Captain to bridge"), 'awake' (just after a bare
+ * wake word) and 'ptt' (push to talk) act on anything.
+ */
+const heardTimes = []
+const HEARD_LOG = path.join(HOME, 'voice', 'heard.jsonl')
+
+/** Every utterance and what became of it, kept on this computer, so a miss can be looked into. */
+function logHeard(entry) {
+  try {
+    const lines = existsSync(HEARD_LOG) ? readFileSync(HEARD_LOG, 'utf8').split('\n').filter(Boolean).slice(-299) : []
+    lines.push(JSON.stringify({ at: new Date().toISOString(), ...entry }))
+    writeFileSync(HEARD_LOG, `${lines.join('\n')}\n`)
+  } catch {}
+}
+
+async function heardAloud(pcm, mode) {
+  const out = await heardAloudInner(pcm, mode)
+  logHeard({ mode, text: out.text, ms: out.ms, seconds: Math.round((pcm.length / 32000) * 10) / 10, outcome: out.heard ? 'acted' : out.awake ? 'woke' : out.echo ? 'echo' : out.paused ? 'paused' : out.text ? 'no wake word' : 'nothing' })
+  return out
+}
+
+async function heardAloudInner(pcm, mode) {
+  // The ship's own names, so Whisper hears "Musicianist", not "musicians".
+  const crew = listAgents().filter((a) => !a.broken)
+  const hints = ['Captain to bridge', 'Computer', ...repos().map((r) => shortName(r.name)), ...crew.map((a) => a.name), ...crew.map((a) => STATIONS[a.id])]
+  const { text = '', ms = 0 } = await transcribe(pcm, hints)
+  if (PHANTOM.test(text)) return { text: '', ms }
+  // The ship's own words, back through the speakers: never a command.
+  if (echoOf(text, readComms().messages)) return { text, ms, heard: false, echo: true }
+  // No one gives five spoken commands in twenty seconds: something is feeding the mic. Stop listening.
+  const now = Date.now()
+  while (heardTimes.length && heardTimes[0] < now - 20_000) heardTimes.shift()
+  if (heardTimes.length >= 5) {
+    heardTimes.length = 0
+    return { text, ms, heard: false, paused: true }
+  }
+  if (mode === 'wake') {
+    const woke = wakeOf(text)
+    if (!woke) return { text, ms, heard: false }
+    if (!woke.rest || PHANTOM.test(woke.rest)) return { text, ms, heard: false, awake: true }
+    if (echoOf(woke.rest, readComms().messages)) return { text, ms, heard: false, echo: true }
+    heardTimes.push(now)
+    return { text, ms, heard: true, reply: await command(woke.rest, { spoken: true }) }
+  }
+  heardTimes.push(now)
+  return { text, ms, heard: true, reply: await command(text, { spoken: true }) }
+}
 
 function readBody(req) {
   return new Promise((resolve, reject) => {
@@ -1357,9 +1445,30 @@ async function pickFolder(start) {
 }
 
 async function api(req, url) {
+  return handle(req.method, url, req.method === 'POST' ? await readBody(req) : {})
+}
+
+/** Talking to the ship: a command runs the same route its button does, then the page hears of it. */
+async function command(text, { spoken = false } = {}) {
+  const dispatch = async (pathname, body) => {
+    const out = await handle('POST', new URL(pathname, 'http://local'), body)
+    pushState()
+    return out
+  }
+  const officer = getAgent('crew-lead')?.name || 'First officer'
+  const out = await hear(text, {
+    ship: shipPicture(state()),
+    dispatch,
+    officer,
+    ask: (said, earlier, ship) => askOfficer(said, earlier, ship, { officer, spoken }).finally(() => pushState())
+  })
+  pushState()
+  return out
+}
+
+async function handle(method, url, body) {
   const q = url.searchParams
-  const route = `${req.method} ${url.pathname}`
-  const body = req.method === 'POST' ? await readBody(req) : {}
+  const route = `${method} ${url.pathname}`
 
   switch (route) {
     case 'GET /api/state':
@@ -1557,6 +1666,23 @@ async function api(req, url) {
       throw new Error('Unknown action.')
     case 'POST /api/crew':
       return crewAction(body)
+    case 'POST /api/command':
+      return command(String(body.text || ''))
+    case 'POST /api/voice':
+      // Starting the ears ahead of the first word keeps the first command quick; stopping frees the GPU.
+      if (body.action === 'warm') {
+        warmEars().catch(() => {})
+        return voiceStatus()
+      }
+      if (body.action === 'stop') {
+        stopEars()
+        return voiceStatus()
+      }
+      if (body.action === 'speech') {
+        saveSettings({ speech: cleanSpeech(body.speech || {}, settings().speech || {}) })
+        return {}
+      }
+      throw new Error('Unknown action.')
     case 'POST /api/discord':
       return discordAction(body)
     case 'POST /api/automerge': {
@@ -1632,7 +1758,12 @@ async function api(req, url) {
   }
 }
 
-export function startServer({ port = 4317, open = true } = {}) {
+/**
+ * With background false the server only serves the UI, with no chat pickup, preview sweep,
+ * releases, crew, auto-merge or Discord: for a second copy beside the real one (a branch of
+ * the UI on another port), so those jobs do not run twice.
+ */
+export function startServer({ port = 4317, open = true, background = true } = {}) {
   const hosts = new Set([`127.0.0.1:${port}`, `localhost:${port}`])
 
   const server = http.createServer(async (req, res) => {
@@ -1674,6 +1805,29 @@ export function startServer({ port = 4317, open = true } = {}) {
       return
     }
 
+    if (req.method === 'POST' && url.pathname === '/api/voice/say') {
+      // Speech for the page to play: who says it decides the voice (or a voice to try, from the picker).
+      try {
+        const body = await readBody(req)
+        const speech = speechSettings(settings().speech)
+        const pick = body.try ? cleanSpeech({ cast: { trial: body.try } }).cast.trial : voiceFor(String(body.who || 'ship'), speech)
+        const wav = await synthesize(String(body.text || '').slice(0, 1500), pick.voice, pick.speaker, pick.rate)
+        res.writeHead(200, { 'Content-Type': 'audio/wav', 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff' })
+        return res.end(wav)
+      } catch (error) {
+        return send(400, 'application/json', JSON.stringify({ error: error.message }))
+      }
+    }
+
+    if (req.method === 'POST' && url.pathname === '/api/voice/hear') {
+      try {
+        const pcm = await readBytes(req, 16000 * 2 * 30)
+        return send(200, 'application/json', JSON.stringify(await heardAloud(pcm, String(url.searchParams.get('mode') || 'wake'))))
+      } catch (error) {
+        return send(400, 'application/json', JSON.stringify({ error: error.message }))
+      }
+    }
+
     try {
       send(200, 'application/json', JSON.stringify(await api(req, url)))
     } catch (error) {
@@ -1686,34 +1840,38 @@ export function startServer({ port = 4317, open = true } = {}) {
     process.exit(1)
   })
   setInterval(pushState, 2000).unref()
-  // Chats answer in processes of their own: pick up the ones still answering from before a restart.
-  resumeChats((event) => broadcast('chat', event)).catch(() => {})
-  // Previews of pull requests that were merged or closed (on GitHub too) are deleted.
-  const sweep = () =>
-    sweepPreviews(async (repo, n) => JSON.parse(await ghAsync(repo.path, ['pr', 'view', String(n), '--json', 'state'])).state)
-      .then((gone) => gone.length && console.log(`Deleted previews of merged or closed pull requests: ${gone.join(', ')}`))
-      .catch(() => {})
-  setInterval(sweep, 5 * 60 * 1000).unref()
-  // Releases start only from the UI; this rereads their settings and tidies up after dead jobs.
-  let releaseBusy = false
-  const releases = () => {
-    if (releaseBusy) return
-    releaseBusy = true
-    releaseTick()
-      .catch((error) => console.error(`Release: ${error.message}`))
-      .finally(() => (releaseBusy = false))
+  if (background) {
+    // Chats answer in processes of their own: pick up the ones still answering from before a restart.
+    resumeChats((event) => broadcast('chat', event)).catch(() => {})
+    // Previews of pull requests that were merged or closed (on GitHub too) are deleted.
+    const sweep = () =>
+      sweepPreviews(async (repo, n) => JSON.parse(await ghAsync(repo.path, ['pr', 'view', String(n), '--json', 'state'])).state)
+        .then((gone) => gone.length && console.log(`Deleted previews of merged or closed pull requests: ${gone.join(', ')}`))
+        .catch(() => {})
+    setInterval(sweep, 5 * 60 * 1000).unref()
+    // Releases start only from the UI; this rereads their settings and tidies up after dead jobs.
+    let releaseBusy = false
+    const releases = () => {
+      if (releaseBusy) return
+      releaseBusy = true
+      releaseTick()
+        .catch((error) => console.error(`Release: ${error.message}`))
+        .finally(() => (releaseBusy = false))
+    }
+    setInterval(releases, 30_000).unref()
+    setTimeout(releases, 3_000).unref()
+    // The crew: one look a minute; it wakes at most one agent, and only when switched on.
+    clearStaleRun(pidAlive)
+    seedCrew()
+    setInterval(() => crewTick(crewHooks).catch((error) => console.error(`Crew: ${error.message}`)), 60_000).unref()
+    // Auto-merge, and what goes out to Discord.
+    setInterval(outsideTick, 60_000).unref()
+    setTimeout(outsideTick, 25_000).unref()
+    startDiscord(discordHooks)
+    setTimeout(sweep, 20_000).unref()
+  } else {
+    console.log('Background jobs are off (--no-background): no crew, auto-merge, Discord, releases, chat pickup or preview sweeps here.')
   }
-  setInterval(releases, 30_000).unref()
-  setTimeout(releases, 3_000).unref()
-  // The crew: one look a minute; it wakes at most one agent, and only when switched on.
-  clearStaleRun(pidAlive)
-  seedCrew()
-  setInterval(() => crewTick(crewHooks).catch((error) => console.error(`Crew: ${error.message}`)), 60_000).unref()
-  // Auto-merge, and what goes out to Discord.
-  setInterval(outsideTick, 60_000).unref()
-  setTimeout(outsideTick, 25_000).unref()
-  startDiscord(discordHooks)
-  setTimeout(sweep, 20_000).unref()
   // A comment line now and then keeps an idle stream from being dropped.
   setInterval(() => streams.forEach((res) => res.write(': ping\n\n')), 25_000).unref()
   server.listen(port, '127.0.0.1', () => {

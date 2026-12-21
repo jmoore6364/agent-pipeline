@@ -83,6 +83,15 @@ test('actions are posted, noted, queued for you or refused, by level', async () 
   assert.equal(pending().length, 0)
 })
 
+test('notes posted while answering a chat are marked, so they are not read out twice', async () => {
+  const lead = agent({ trust: 'watch', id: 'chatter' })
+  await carryOut(lead, [{ type: 'note', says: 'Said in chat', to: 'crew-lead' }], [], {}, { inChat: true })
+  await carryOut(lead, [{ type: 'note', says: 'Woke and found this', to: 'you' }])
+  const mine = board().filter((n) => n.from === 'chatter')
+  assert.equal(mine.find((n) => n.says === 'Said in chat').inChat, true)
+  assert.equal(mine.find((n) => n.says === 'Woke and found this').inChat, undefined)
+})
+
 test('events come from what changed between two looks', () => {
   const before = { 'o/a': { runner: true, baseBroken: false, setupFailed: false, running: 1, proposals: 2 } }
   const now = { 'o/a': { runner: false, baseBroken: true, setupFailed: false, running: 1, proposals: 5 }, 'o/b': { runner: false, running: 0, proposals: 0 } }

@@ -9,6 +9,8 @@ const HELP = `agent-pipeline: label a GitHub story and agents take it from issue
   agent-pipeline ui [--port 4317] [--no-open]   start the local web UI in the background and open it; it
                                                 keeps running and restarts itself when the code changes
         --foreground                            run it in this terminal instead (Ctrl+C stops it)
+        --no-background                         with --foreground: serve the UI only, no crew, auto-merge,
+                                                Discord or releases (a second copy beside the real one)
   agent-pipeline ui-stop                        stop the background UI (chats, previews, runners go on)
   agent-pipeline autostart [on | off]           start the background UI when you log in (Windows)
   agent-pipeline init [--repo <dir>]            write a starter ${CONFIG_NAME} and register the repo
@@ -56,7 +58,7 @@ const repoDir = path.resolve(option('--repo') || '.')
 try {
   if (command === 'ui' && flag('--foreground')) {
     const { startServer } = await import('../src/server.mjs')
-    startServer({ port: Number(option('--port') || 4317), open: !flag('--no-open') })
+    startServer({ port: Number(option('--port') || 4317), open: !flag('--no-open'), background: !flag('--no-background') })
   } else if (command === 'ui') {
     // In the background, kept running and restarted when the pipeline's code changes.
     const { UI_LOG, startBackground } = await import('../src/supervise.mjs')
