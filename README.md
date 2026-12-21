@@ -396,6 +396,10 @@ python -m venv ~/.agent-pipeline/voice/venv
 
 For voices, put Piper voices (each an `.onnx` file and its `.onnx.json`, from [rhasspy/piper-voices](https://huggingface.co/rhasspy/piper-voices)) in `~/.agent-pipeline/voice/voices`. The crew starts with `en_US-lessac-high` for the ship, `en_US-ryan-high` for the crew lead, `en_GB-cori-medium`, `en_GB-northern_english_male-medium`, `en_US-kristin-medium` and `en_GB-alba-medium` for the others, and gives crew added later a speaker of their own from the `en_GB-vctk-medium` pack; change any of them under **Voices** on the Crew screen, with ▶ Play to hear one. The first officer answers comms in its voice, each crew member answers its Deck chat in its own, and new crew notes are announced, except in quiet hours (22:00 to 07:00 unless you change them). **Voice on** switches speaking on or off for a screen; Escape stops a sentence. The mic does not listen while the ship speaks, and with the page open in several tabs, one listens and one speaks.
 
+### The big screen
+
+For a projector or a TV across the room, **Big screen** in the sidebar (or "Computer, show the big screen") shows the ship sized to the screen: the crew at their stations, what needs you, every system, the ship's log, and comms as large captions with read-backs you answer by saying "confirm" or "cancel". It needs no mouse. **F** fills the display. Hold **B** or **.**, the black-screen button of most presenter clickers, to talk. "Show the bridge" goes back.
+
 ## Auto-merge with a warning
 
 `autoMerge: 'low'` and `autoMerge: true` merge the moment checks pass, as above. The

@@ -4,13 +4,13 @@ import { post } from './api.js'
 import { Button, Dot } from './ui.jsx'
 import { claim, hush, onSpeaking, onSpeechProblem, openMic, outputs, say, sendUtterance, setSpeakerId, setVoiceOn, speakerId, voiceOn } from './voice.js'
 
-const SCREENS = new Set(['bridge', 'system', 'deck', 'queue', 'approvals', 'agents', 'crew', 'skills', 'memory', 'proposals', 'usage', 'evals', 'runs', 'limits'])
+const SCREENS = new Set(['bridge', 'system', 'deck', 'queue', 'approvals', 'agents', 'crew', 'skills', 'memory', 'proposals', 'usage', 'evals', 'runs', 'limits', 'screen'])
 
 /**
  * The comms bar along the bottom of every screen: what you said, what the ship said back,
  * and Confirm or Cancel when it read something back. `go` moves the page when a reply says to.
  */
-export default function Comms({ comms, crew, voice, fail, go }) {
+export default function Comms({ comms, crew, voice, fail, go, big = false }) {
   const [text, setText] = useState('')
   const [open, setOpen] = useState(false)
   const [sending, setSending] = useState(false)
@@ -66,7 +66,49 @@ export default function Comms({ comms, crew, voice, fail, go }) {
     }
   }
 
+  // On the big screen, F fills the whole display (and Escape leaves, as the browser does).
+  useEffect(() => {
+    if (!big) return
+    const onKey = (e) => {
+      if (e.key.toLowerCase() !== 'f' || e.ctrlKey || e.metaKey || e.altKey) return
+      if (['INPUT', 'TEXTAREA', 'SELECT'].includes(document.activeElement?.tagName)) return
+      if (document.fullscreenElement) document.exitFullscreen()
+      else document.documentElement.requestFullscreen?.().catch(() => {})
+    }
+    addEventListener('keydown', onKey)
+    return () => removeEventListener('keydown', onKey)
+  }, [big])
+
   const shown = open ? messages.slice(-12) : messages.slice(-2)
+  if (big) {
+    const said = messages.at(-1)?.from === 'ship' ? messages.slice(-2) : messages.slice(-1)
+    return (
+      <section aria-label="Ship's comms" className="border-t border-edge bg-deck px-[2vw] pt-[0.9vw] pb-[1vw]">
+        <ol aria-live="polite" className="m-0 flex min-h-[5.5vw] list-none flex-col justify-end gap-[0.4vw] p-0">
+          {said.map((m) => (
+            <li key={`${m.at}-${m.from}`} className={m.from === 'you' ? 'text-[1.35vw] text-dim' : `line-clamp-2 text-[1.9vw] leading-snug ${m.error ? 'text-coral' : 'text-text'}`}>
+              <span className={`mr-[0.8vw] font-mono text-[0.9vw] tracking-[0.15em] ${m.from === 'you' ? 'text-amber' : 'text-cyan'}`}>{m.from === 'you' ? 'YOU' : (m.who || 'SHIP').toUpperCase()}</span>
+              {m.text}
+            </li>
+          ))}
+          {thinking && <li className="text-[1.35vw] text-dim">Working it out…</li>}
+        </ol>
+        {pending && (
+          <div role="alertdialog" aria-label="Waiting for your yes" className="mt-[0.8vw] flex items-center gap-[1.2vw] rounded-[0.5vw] border-2 border-amber px-[1.2vw] py-[0.8vw]">
+            <span className="flex-1 text-[1.7vw] leading-snug text-amber">{pending.readback}</span>
+            <span className="font-mono text-[1.1vw] text-amber">Say “confirm” or “cancel”</span>
+            <Button tone="amber" onClick={() => send('confirm')} disabled={sending}>
+              Confirm
+            </Button>
+            <Button onClick={() => send('cancel')} disabled={sending}>
+              Cancel
+            </Button>
+          </div>
+        )}
+        <VoiceBar voice={voice} crew={crew} fail={fail} go={go} big />
+      </section>
+    )
+  }
   return (
     <section aria-label="Ship's comms" className="sticky bottom-0 z-40 -mx-7 mt-auto border-t border-edge bg-deck/95 px-7 pt-3 pb-4 backdrop-blur">
       <div className="flex items-center justify-between gap-3">
@@ -136,7 +178,7 @@ const AWAKE_MS = 8000
  * "Captain to bridge"; holding Talk (or the ` key) acts on anything said while held.
  * What was heard shows as a caption, so you can see it understood before it acts.
  */
-function VoiceBar({ voice, crew, fail, go }) {
+function VoiceBar({ voice, crew, fail, go, big = false }) {
   const [listening, setListening] = useState(false)
   const [level, setLevel] = useState(0)
   const [talking, setTalking] = useState(false)
@@ -286,18 +328,20 @@ function VoiceBar({ voice, crew, fail, go }) {
     [open, listening, fail]
   )
 
-  // Hold ` anywhere (but in a text box) to talk.
+  // Hold ` anywhere (but in a text box) to talk. On the big screen also B and ".", which are the
+  // "black screen" button of most presenter clickers.
   useEffect(() => {
     const typing = () => ['INPUT', 'TEXTAREA', 'SELECT'].includes(document.activeElement?.tagName) || document.activeElement?.isContentEditable
-    const down = (e) => e.code === 'Backquote' && !e.repeat && !typing() && (e.preventDefault(), talk(true))
-    const up = (e) => e.code === 'Backquote' && talking && (e.preventDefault(), talk(false))
+    const isTalk = (e) => e.code === 'Backquote' || (big && (e.code === 'KeyB' || e.code === 'Period'))
+    const down = (e) => isTalk(e) && !e.repeat && !typing() && (e.preventDefault(), talk(true))
+    const up = (e) => isTalk(e) && talking && (e.preventDefault(), talk(false))
     addEventListener('keydown', down)
     addEventListener('keyup', up)
     return () => {
       removeEventListener('keydown', down)
       removeEventListener('keyup', up)
     }
-  }, [talk, talking])
+  }, [talk, talking, big])
 
   // Listening again after a reload, if it was on: the projector's page comes back by itself.
   // Quietly, if another tab is the one listening.
@@ -305,7 +349,7 @@ function VoiceBar({ voice, crew, fail, go }) {
     if (localStorage.getItem('ship-listen') && voice?.installed)
       open().then(
         () => setListening(true),
-        (error) => error.name === 'OtherTab' && setCaption({ text: 'Another tab is listening.', kind: 'ignored' })
+        (error) => error.name === 'OtherTab' && setCaption({ text: 'Another tab is listening.', kind: 'working' })
       )
     return close
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -327,7 +371,7 @@ function VoiceBar({ voice, crew, fail, go }) {
   )
   const tone = { working: 'text-dim', heard: 'text-text', ignored: 'text-dim line-through decoration-dim/40', awake: 'text-cyan', error: 'text-coral' }
   return (
-    <div className="mt-2.5 flex flex-wrap items-center gap-3">
+    <div className={`flex flex-wrap items-center gap-3 ${big ? 'mt-[0.7vw]' : 'mt-2.5'}`}>
       <Button tone={listening ? 'cyan' : 'ghost'} onClick={toggle} aria-pressed={listening} title='Listens for "Computer" or "Captain to bridge"'>
         {listening ? 'Listening' : 'Listen'}
       </Button>
@@ -369,7 +413,7 @@ function VoiceBar({ voice, crew, fail, go }) {
       <span aria-hidden="true" className="h-2 w-24 overflow-hidden rounded-full bg-line">
         <span className={`block h-full transition-[width] duration-75 ${talking ? 'bg-amber' : 'bg-cyan'}`} style={{ width: `${Math.round(level * 100)}%` }} />
       </span>
-      <span aria-live="polite" className={`min-w-0 flex-1 truncate text-sm ${caption ? tone[caption.kind] : 'text-dim'}`}>
+      <span aria-live="polite" className={`min-w-0 flex-1 truncate ${big ? 'text-[1.2vw]' : 'text-sm'} ${caption ? tone[caption.kind] : 'text-dim'}`}>
         {caption ? (caption.kind === 'ignored' ? caption.text : caption.kind === 'heard' ? `“${caption.text}”` : caption.text) : listening ? 'Say "Computer, …" or "Captain to bridge, …"' : voice.state === 'starting' ? 'Warming up the ears…' : ''}
       </span>
     </div>

@@ -16,7 +16,7 @@ const working = (repo) => (repo.status?.work || []).filter((w) => w.stage && !/w
 const previewsOf = (state, repo) => (state.previews || []).filter((p) => p.repo === repo.name && (p.status === 'running' || p.status === 'starting'))
 
 /** What a system's row says about it, and how urgent it is: coral, amber, live or off. */
-function reading(state, repo) {
+export function reading(state, repo) {
   const alerts = attention(repo)
   const issues = repo.issues || []
   return {
@@ -32,7 +32,7 @@ function reading(state, repo) {
   }
 }
 
-const RANK = { coral: 0, amber: 1, live: 2, off: 3 }
+export const RANK = { coral: 0, amber: 1, live: 2, off: 3 }
 
 /** One story's place in the five phases, small. */
 function MiniTrack({ item }) {
@@ -127,7 +127,7 @@ function SystemRow({ repo, r, open, fail }) {
 }
 
 /** The notable lines of every system's log, newest first, each with its system. */
-function shipLog(repos) {
+export function shipLog(repos) {
   return repos
     .flatMap((repo) =>
       parseLog(repo.log)

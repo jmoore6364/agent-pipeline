@@ -285,7 +285,7 @@ function Viewscreen({ state }) {
 }
 
 /** The crew at their stations, round your chair. */
-function BridgeRoom({ state, crew, agents, picked, onPick }) {
+export function BridgeRoom({ state, crew, agents, picked, onPick }) {
   const row = seating(agents)
   const placed = row.map((agent, i) => ({ agent, place: placeOf(i, row.length) }))
   // Further back is drawn first, so nearer stations stand in front of it.

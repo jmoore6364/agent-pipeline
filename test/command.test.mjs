@@ -175,3 +175,8 @@ test('the first officer is told when it hears speech, and what the stations are'
   assert.match(askPrompt('anything with science', [], pic, 'Crew lead', { spoken: true }), /speech recognition/)
   assert.doesNotMatch(askPrompt('anything with science', [], pic, 'Crew lead'), /speech recognition/)
 })
+
+test('the big screen opens by voice', () => {
+  assert.deepEqual(quickMatch('show the big screen', repos), { id: 'open', args: { screen: 'screen' } })
+  assert.deepEqual(quickMatch('open the main screen', repos), { id: 'open', args: { screen: 'screen' } })
+})

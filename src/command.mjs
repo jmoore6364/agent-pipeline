@@ -14,7 +14,7 @@ const FILE = path.join(HOME, 'command.json')
 const KEEP = 200
 const CONFIRM_MS = 3 * 60_000
 
-export const SCREENS = ['bridge', 'system', 'deck', 'queue', 'approvals', 'agents', 'crew', 'skills', 'memory', 'proposals', 'usage', 'evals', 'runs', 'limits']
+export const SCREENS = ['bridge', 'system', 'deck', 'queue', 'approvals', 'agents', 'crew', 'skills', 'memory', 'proposals', 'usage', 'evals', 'runs', 'limits', 'screen']
 
 /**
  * What can be done by command. `risk: 'confirm'` is read back and waits for a yes.
@@ -132,7 +132,7 @@ export function repoByWord(word, repos) {
   return name ? repos.find((r) => short(r.name) === name) || null : null
 }
 
-const SCREEN_WORDS = { bridge: 'bridge', deck: 'deck', crew: 'crew', queue: 'queue', approvals: 'approvals', agents: 'agents', chats: 'agents', skills: 'skills', memory: 'memory', proposals: 'proposals', usage: 'usage', evals: 'evals', runs: 'runs', limits: 'limits', settings: 'limits' }
+const SCREEN_WORDS = { 'big screen': 'screen', big: 'screen', main: 'screen', viewscreen: 'screen', 'main screen': 'screen', screen: 'screen', bridge: 'bridge', deck: 'deck', crew: 'crew', queue: 'queue', approvals: 'approvals', agents: 'agents', chats: 'agents', skills: 'skills', memory: 'memory', proposals: 'proposals', usage: 'usage', evals: 'evals', runs: 'runs', limits: 'limits', settings: 'limits' }
 
 /**
  * The plain forms, matched without asking an agent. Returns { id, args } or null.
@@ -410,7 +410,7 @@ export function askPrompt(text, earlier, ship, officer, { spoken = false } = {})
 
 You act only through these commands, with the captain's authority. Use the exact repo names from the ship below. Commands marked "confirm" are read back to the captain and wait for a yes; you do not need to ask first yourself.
 ${Object.entries(COMMANDS).map(([id, c]) => `- ${id}${c.risk === 'confirm' ? ' (confirm)' : ''}: ${c.help}`).join('\n')}
-Screens for open: ${SCREENS.join(', ')}.
+Screens for open: ${SCREENS.join(', ')} (screen is the big screen, for the projector).
 
 The crew below stand at stations on the Deck: when the captain names a station ("science", "engineering", "operations"), they mean the crew member at it, not a system. Ask a crew member something with crew-ask.
 ${spoken ? `\nThe captain spoke this; it reached you through speech recognition, which mishears names and small words ("musicians" for Musicianist, "see" for "show"). Read it as what they most likely meant, using the names below. When two readings are both likely and the difference matters, ask which they meant, in a few words.\n` : ''}
