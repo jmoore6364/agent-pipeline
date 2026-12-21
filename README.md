@@ -4,16 +4,18 @@ Label GitHub stories `agent:ready` and a pipeline of coding agents takes them fr
 
 **See it: [jmoore6364.github.io/agent-pipeline](https://jmoore6364.github.io/agent-pipeline/)**, a tour of the screens:
 
-- [The Bridge](https://jmoore6364.github.io/agent-pipeline/tour/bridge.html): what is running, what needs you, usage and plan
+- [The Bridge](https://jmoore6364.github.io/agent-pipeline/tour/bridge.html): every repo as a system of the ship, what needs you first, usage and plan
+- [The Deck](https://jmoore6364.github.io/agent-pipeline/tour/deck.html): the crew at their stations, to talk to in their own voices
+- [Comms and voice](https://jmoore6364.github.io/agent-pipeline/tour/comms.html): run the ship by typing or talking, and the big screen
 - [How a batch runs](https://jmoore6364.github.io/agent-pipeline/tour/batch.html): planned together, built in parallel, checked, reviewed against each criterion
 - [Approvals and risk](https://jmoore6364.github.io/agent-pipeline/tour/approvals.html): held pull requests, auto-merge with a warning, the evidence log
 - [Skill builder](https://jmoore6364.github.io/agent-pipeline/tour/skills.html): an agent drafts a skill from your code or a past run
 - [Proposals and the crew](https://jmoore6364.github.io/agent-pipeline/tour/proposals.html): agents suggest stories; standing agents watch your repos
 - [Replays](https://jmoore6364.github.io/agent-pipeline/tour/replays.html): try a new model or prompt on stories you already shipped
 
-And the design notes each feature started from, written before the build:
+And the design notes each feature started from, most written before the build:
 
-- [Agent pipeline](https://jmoore6364.github.io/agent-pipeline/designs/pipeline.html), [Agent crew](https://jmoore6364.github.io/agent-pipeline/designs/crew.html), [Discord and auto-merge](https://jmoore6364.github.io/agent-pipeline/designs/discord.html)
+- [Agent pipeline](https://jmoore6364.github.io/agent-pipeline/designs/pipeline.html), [Agent crew](https://jmoore6364.github.io/agent-pipeline/designs/crew.html), [Discord and auto-merge](https://jmoore6364.github.io/agent-pipeline/designs/discord.html), [The ship and voice](https://jmoore6364.github.io/agent-pipeline/designs/ship.html)
 
 The same pages are in [`docs/`](docs/index.html), and with the UI running at http://127.0.0.1:4317/docs/ (**Design notes** at the bottom of the menu).
 
@@ -78,7 +80,7 @@ An issue with sub-stories is a feature. Sub-stories are GitHub sub-issues, or a 
 - **A story is blocked:** the rest of the batch carries on and the pull request leaves it out. Stories that build on it are blocked too.
 - **The shared work fails, or the batch cannot be split:** the stories are built one after another instead.
 - **To unblock a story:** read the comment on the issue, edit the story or add a comment with the answer (the agents read your comments), then press "Try again" in the UI or put `agent:ready` back on.
-- **Setup or a check fails on the base branch** (a lockfile out of step, a migration that breaks, a dependency missing from package.json): no story is blamed. They go back in the queue, the runner stops, and the Bridge shows what failed with **Fix with an agent** (a code chat on the base branch, given the error) and **Start runner**. The crew's Base keeper can fix it by itself (see [The crew](#the-crew)).
+- **Setup or a check fails on the base branch** (a lockfile out of step, a migration that breaks, a dependency missing from package.json): no story is blamed. They go back in the queue, the runner stops, and the system's screen shows what failed with **Fix with an agent** (a code chat on the base branch, given the error) and **Start runner**. The crew's Base keeper can fix it by itself (see [The crew](#the-crew)).
 - **A service is down** (a database in Docker): the runner starts the repo's `services` before any setup. One that will not start stops the runner the same way.
 - **The agent finds the story already done** (often a duplicate): it is labelled `agent:done`, not blocked. The queue offers **Close as done** or **Try again**. Proposals are checked against closed issues too, so done work is not proposed again.
 
@@ -155,13 +157,13 @@ Chat agents run headless (`claude -p`), where Claude Code has no Artifact tool. 
 
 Each message runs in a process of its own (`agent-pipeline chat-run`), so a reply carries on if the UI server stops or restarts; the server picks it up again when it starts. A message whose process died anyway shows **Resend**.
 
-The Bridge's **Environment** panel edits the repo's env file in the main checkout (values stay hidden until you open one) and turns on `envFile`, so every worktree, preview and chat gets it.
+A system's **Environment** panel edits the repo's env file in the main checkout (values stay hidden until you open one) and turns on `envFile`, so every worktree, preview and chat gets it.
 
 Chats are kept in `~/.agent-pipeline/command.db` (SQLite, built into Node 22.5 and later; the rest of the tool still runs on Node 20).
 
 ### Release
 
-For repos that merge many pull requests into a branch and deploy it now and then, without paying for CI on every push. Nothing here runs by itself: the Bridge's **Release** panel shows each deploy branch and waits for you.
+For repos that merge many pull requests into a branch and deploy it now and then, without paying for CI on every push. Nothing here runs by itself: the system's **Release** panel shows each deploy branch and waits for you.
 
 ```js
 release: {
@@ -184,7 +186,7 @@ release: {
 - **Deploy.** Runs the steps one after another, only for a commit the gate passed, or one with exactly the same files. Merging `dev` into `main` therefore needs no second gate when nothing else changed. A `workflow` step is started with `gh workflow run <file> --ref <branch>` and followed until it ends, with a link to the run. A `run` step runs from the commit being shipped, in a worktree of its own (`<worktreeRoot>/deploy`), never your main checkout; it gets the branch and commit in its environment, and can have `setup` commands run first. If the branch moved after the gate passed, the deploy refuses. Steps that already deployed the same commit are skipped, so after a failure pressing Deploy again carries on from the step that failed.
 - **Promote.** With `promoteFrom: 'dev'`, production only ever ships what is on `dev`. Its card has no gate of its own; it shows the commits on `dev` not yet in production and a **Promote dev → main** button, which opens a pull request from `dev` into `main` (or reuses an open one) and merges it with a merge commit, only when `dev`'s head passed the gate and `main` has nothing `dev` lacks. Deploy production is allowed only when `main` has exactly the files of a `dev` commit that passed the gate.
 - Gates and deploys run in processes of their own, so a UI restart does not stop them.
-- **Dependabot.** A panel on the Bridge lists Dependabot's open pull requests, each with its updates, whether it fixes an open security alert, the branch it targets, and whether `promoteFrom` already has it. Dependabot opens security updates against the default branch whatever its config says, so with `promoteFrom` set, nothing merges into production but a promotion (the Merge button refuses), and one aimed at production gets **Bring to dev** instead: a job cherry-picks its commit onto `dev`'s head in `<worktreeRoot>/dependabot` (or, when the lockfile has moved, makes the npm update again), runs `release.gate.setup`, pushes a branch of its own with the repo's pre-push hook running, opens a pull request into `dev` and closes the original with a link. **Bring all** puts every one into a single pull request. One `dev` already has is offered **Close**. One that cannot be brought shows why, and, when the pipeline's agents work on `dev`, **Make it a story**. Its job and log show in the Release panel.
+- **Dependabot.** A panel on the system's screen lists Dependabot's open pull requests, each with its updates, whether it fixes an open security alert, the branch it targets, and whether `promoteFrom` already has it. Dependabot opens security updates against the default branch whatever its config says, so with `promoteFrom` set, nothing merges into production but a promotion (the Merge button refuses), and one aimed at production gets **Bring to dev** instead: a job cherry-picks its commit onto `dev`'s head in `<worktreeRoot>/dependabot` (or, when the lockfile has moved, makes the npm update again), runs `release.gate.setup`, pushes a branch of its own with the repo's pre-push hook running, opens a pull request into `dev` and closes the original with a link. **Bring all** puts every one into a single pull request. One `dev` already has is offered **Close**. One that cannot be brought shows why, and, when the pipeline's agents work on `dev`, **Make it a story**. Its job and log show in the Release panel.
 
 ## A story the pipeline will run
 
@@ -256,7 +258,7 @@ Not covered yet: previews, chat, Dependabot's checks and the release gate still 
 
 ### Previews: try a pull request before you merge it
 
-List the repo's apps in its config, and each pull request on the Bridge gets a **Try it** button. A repo whose config lists none gets **Suggest apps** in its Apps panel instead: it shows the apps it finds in the repo (the same detection as the starter config) and the text for the config, and puts it in place of the empty `apps: []` when you press **Add to config**. Read what it wrote: an Aspire AppHost's own containers may keep your local data, and the comment above it says what to do about that.
+List the repo's apps in its config, and each pull request on its System screen gets a **Try it** button. A repo whose config lists none gets **Suggest apps** in its Apps panel instead: it shows the apps it finds in the repo (the same detection as the starter config) and the text for the config, and puts it in place of the empty `apps: []` when you press **Add to config**. Read what it wrote: an Aspire AppHost's own containers may keep your local data, and the comment above it says what to do about that.
 
 ```js
 apps: [{
@@ -309,7 +311,7 @@ Set in the UI, shared by all repos, and kept in `~/.agent-pipeline/settings.json
 | Blocked stories in a row | 2 | The runner stops |
 | Your plan's usage limit | n/a | Unstarted and unfinished stories go back in the queue and finished ones get their pull request. On a subscription the runner then waits and tries again every 15 minutes, or at once when you choose another model; with an API key it stops |
 
-A story waiting for a higher cap holds no agent, so the rest of the batch carries on, but the batch's pull request waits for it. The Bridge shows it with the two caps to raise, and a "Give up on it" button that blocks the story instead.
+A story waiting for a higher cap holds no agent, so the rest of the batch carries on, but the batch's pull request waits for it. The system's screen shows it with the two caps to raise, and a "Give up on it" button that blocks the story instead.
 
 Amounts are the CLI's estimate of usage at API prices. By default the agents run on your Claude subscription login: the runner removes `ANTHROPIC_API_KEY` from their environment, because the CLI would otherwise prefer the key. On a subscription nothing is charged, so the two daily caps do not apply and the plan's own usage limit is the stop.
 
@@ -333,6 +335,14 @@ readings. New batches pause at `planPauseAt` (85% by default) until the window
 resets, and the crew stops waking at `crewPauseAt` (70%). When an agent hits a
 usage limit anyway, the runner waits until the reset time the limit names.
 Connecting replaces a status line you already have only if you pass `--replace`.
+
+## The Bridge and the Deck
+
+The UI opens on the ship's **Bridge**. Every repo you add is a system that keeps the ship running, and the Bridge shows them all on one screen: agents working, what needs you (pull requests and alerts), queued and blocked stories, today's usage, a line per system sorted so the one that needs you is first, and the ship's log, the notable lines from every system's log. Click a system, or pick it under **Systems** in the sidebar, for its **System** screen: its runner, active batch, pull requests, apps, environment, release and crew notes.
+
+The **Deck** shows the crew as people at stations on an arc around your chair: the crew lead in the middle as first officer, the Steward at Operations, the Base keeper at Engineering, the Setup doctor at Systems and Triage at Science. Crew you add get a station of their own. A crew member who is switched off stands beside an empty chair. Click one to chat. Each message is one read-only agent run over the repos it looks after, capped by its share of your plan, and the answer shows over its station and is spoken in its voice. In comms, a station's name means its crew member: "ask Engineering why shop stopped" goes to the Base keeper.
+
+A crew member with **Leave notes for pipeline agents** allowed (off by default) can add advice to a story being built: a file, a helper, how the tests run, a past failure. The story's agents read it at the start of their next stage; nothing is interrupted, it cannot change the story or its acceptance criteria, and the reviewer never sees it. The agents building stories are not on the Deck.
 
 ## The crew
 
@@ -369,7 +379,7 @@ before this has the permission at Never: allow it on the Crew screen.
 
 Agents talk to each other only through notes on the crew board: findings,
 blockers, questions and hand-offs. An agent woken by another's note gets the
-narrower of their two permissions. Notes for you show on the Bridge. Each agent
+narrower of their two permissions. Notes for you show on each system's screen and are read out (see [Comms and voice](#comms-and-voice)). Each agent
 is capped at 12 notes a day, and a thread closes after 3 replies.
 
 The crew is off until you switch it on. When it is on, the UI looks once a minute
@@ -383,7 +393,7 @@ agent what it would do and carries out nothing.
 
 ## Comms and voice
 
-The comms bar along the bottom of every screen runs the ship by talking to it (press `/` to type). Plain commands answer at once: "show peach", "open the bridge", "start the runner on dojo", "stop the coin-op runner", "merge dojo 809", "queue peach 12", "try coin-op 64". Anything else goes to the first officer (the crew lead's name, on a quick model), which sees a summary of every system and answers in a sentence or two, running commands when you ask for something. Commands run through the same routes as the buttons, with your authority. Anything that cannot be undone (stopping a runner, merging, sending back, switching the crew or the model) is read back and waits for "confirm" or "cancel".
+The comms bar along the bottom of every screen runs the ship by talking to it (press `/` to type). Plain commands answer at once: "show shop", "open the bridge", "start the runner on api", "stop the mobile runner", "merge api 52", "queue shop 12", "try mobile 64". Anything else goes to the first officer (the crew lead's name, on a quick model), which sees a summary of every system and answers in a sentence or two, running commands when you ask for something. Commands run through the same routes as the buttons, with your authority. Anything that cannot be undone (stopping a runner, merging, sending back, switching the crew or the model) is read back and waits for "confirm" or "cancel".
 
 Voice is optional and stays on this computer: a local [faster-whisper](https://github.com/SYSTRAN/faster-whisper) model turns speech into text, and [Piper](https://github.com/OHF-Voice/piper1-gpl) voices speak. To set it up (an NVIDIA GPU makes it answer in well under a second; the CPU takes many seconds):
 
@@ -392,9 +402,9 @@ python -m venv ~/.agent-pipeline/voice/venv
 ~/.agent-pipeline/voice/venv/Scripts/python -m pip install faster-whisper piper-tts nvidia-cublas-cu12 "nvidia-cudnn-cu12>=9,<10"
 ```
 
-(`venv/bin/python` outside Windows; leave out the two NVIDIA packages without an NVIDIA GPU.) The model, about 1.5 GB, downloads the first time you speak. Then the comms bar shows **Listen**, which acts on what starts with "Computer" or "Captain to bridge" (saying just the wake words makes it take the next thing you say), and **Hold to talk** (or hold the `` ` `` key), which acts on anything said while held. What it heard is shown as a caption. Speech is matched by how it sounds, not how Whisper spelled it: "Captain tabridge" wakes the ship and "musicians" is Musicianist. Whisper is told the names of your systems, crew and stations, and the first officer knows it is reading speech, so it reads past a misheard word or asks which you meant.
+(`venv/bin/python` outside Windows; leave out the two NVIDIA packages without an NVIDIA GPU.) The model, about 1.5 GB, downloads the first time you speak. Then the comms bar shows **Listen**, which acts on what starts with "Computer" or "Captain to bridge" (say just the wake words, and after a short tone it takes the next thing you say), and **Hold to talk** (or hold the `` ` `` key), which acts on anything said while held. What it heard is shown as a caption. Speech is matched by how it sounds, not how Whisper spelled it: "Captain tabridge" wakes the ship, and a repo or crew name is found even when Whisper spells it differently. Whisper is told the names of your systems, crew and stations, and the first officer knows it is reading speech, so it reads past a misheard word or asks which you meant.
 
-For voices, put Piper voices (each an `.onnx` file and its `.onnx.json`, from [rhasspy/piper-voices](https://huggingface.co/rhasspy/piper-voices)) in `~/.agent-pipeline/voice/voices`. The crew starts with `en_US-lessac-high` for the ship, `en_US-ryan-high` for the crew lead, `en_GB-cori-medium`, `en_GB-northern_english_male-medium`, `en_US-kristin-medium` and `en_GB-alba-medium` for the others, and gives crew added later a speaker of their own from the `en_GB-vctk-medium` pack; change any of them under **Voices** on the Crew screen, with ▶ Play to hear one. The first officer answers comms in its voice, each crew member answers its Deck chat in its own, and new crew notes are announced, except in quiet hours (22:00 to 07:00 unless you change them). **Voice on** switches speaking on or off for a screen; Escape stops a sentence. The mic does not listen while the ship speaks, and with the page open in several tabs, one listens and one speaks.
+For voices, put Piper voices (each an `.onnx` file and its `.onnx.json`, from [rhasspy/piper-voices](https://huggingface.co/rhasspy/piper-voices)) in `~/.agent-pipeline/voice/voices`. The crew starts with `en_US-lessac-high` for the ship, `en_US-ryan-high` for the crew lead, `en_GB-cori-medium`, `en_GB-northern_english_male-medium`, `en_US-kristin-medium` and `en_GB-alba-medium` for the others, and gives crew added later a speaker of their own from the `en_GB-vctk-medium` pack; change any of them under **Voices** on the Crew screen, with ▶ Play to hear one. The first officer answers comms in its voice, each crew member answers its Deck chat in its own, and new crew notes are announced, except in quiet hours and except a note left while answering a chat, which was already heard as the answer (22:00 to 07:00 unless you change them). **Voice on** switches speaking on or off for a screen; Escape stops a sentence. The mic does not listen while the ship speaks, and with the page open in several tabs, one listens and one speaks.
 
 ### The big screen
 
@@ -453,7 +463,7 @@ name) or `off`.
   `/quiet` for some hours, and `/look`.
 
 **Looking into something:** write in the channel in plain words, such as "look into
-why the notes save fails in musicianist". The bot works out the repo and opens a
+why the notes save fails in shop". The bot works out the repo and opens a
 thread. A read-only agent looks at the code, the git history and the run logs, and
 answers there with its evidence. Its cap is `lookCapUsd` ($1 by default), and none
 run past the crew's plan-usage line.

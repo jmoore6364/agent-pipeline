@@ -4,7 +4,7 @@
 <link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Chakra+Petch:wght@400;500;600;700&family=JetBrains+Mono:wght@400;700&display=swap" rel="stylesheet">
 <link rel="stylesheet" href="assets/site.css"></head><body><header class="top"><a class="brand" href=""><i></i>agent-pipeline</a><nav>
-<a href="tour/bridge.html">Bridge</a><a href="tour/batch.html">How a batch runs</a><a href="tour/approvals.html">Approvals and risk</a><a href="tour/skills.html">Skill builder</a><a href="tour/proposals.html">Proposals and the crew</a><a href="tour/replays.html">Replays</a>
+<a href="tour/bridge.html">Bridge</a><a href="tour/deck.html">Deck</a><a href="tour/comms.html">Comms and voice</a><a href="tour/batch.html">How a batch runs</a><a href="tour/approvals.html">Approvals and risk</a><a href="tour/skills.html">Skill builder</a><a href="tour/proposals.html">Proposals and the crew</a><a href="tour/replays.html">Replays</a>
 <a href="designs/">Design notes</a></nav><a class="gh" href="https://github.com/jmoore6364/agent-pipeline">GitHub &rarr;</a></header><main>
 <p class="kicker">agent-pipeline · Agent Command</p>
 <h1>Stories in, reviewed pull requests out.</h1>
@@ -12,7 +12,9 @@
 <div class="flow"><span>agent:ready</span><em>&rarr;</em><span>batch plan</span><em>&rarr;</em><span>build in worktrees</span><em>&rarr;</em><span>your checks</span><em>&rarr;</em><span>review vs. criteria</span><em>&rarr;</em><span>one pull request</span><em>&rarr;</em><span>you approve</span></div>
 <p><a class="btn amber" style="font-size:13px;padding:9px 16px;text-decoration:none" href="https://github.com/jmoore6364/agent-pipeline#readme">Get started on GitHub</a></p>
 <h2>Tour</h2><div class="cards">
-<a class="card" style="--c:var(--amber)" href="tour/bridge.html"><b>Bridge</b><span>One screen for a repo: what is running, what needs you, usage and plan, notes from the crew.</span></a>
+<a class="card" style="--c:var(--amber)" href="tour/bridge.html"><b>Bridge</b><span>Every repo is a system of the ship: what needs you first, what is running, usage and plan.</span></a>
+<a class="card" style="--c:var(--violet)" href="tour/deck.html"><b>Deck</b><span>The crew at their stations around your chair. Talk to any of them; they answer in their own voice.</span></a>
+<a class="card" style="--c:var(--mint)" href="tour/comms.html"><b>Comms and voice</b><span>Run the ship from one line: type, or say "Computer" and talk. Hearing and voices stay on your computer.</span></a>
 <a class="card" style="--c:var(--cyan)" href="tour/batch.html"><b>How a batch runs</b><span>Queued stories planned together, built in parallel, checked, reviewed and combined into one pull request.</span></a>
 <a class="card" style="--c:var(--coral)" href="tour/approvals.html"><b>Approvals and risk</b><span>Every pull request sorted by risk, held ones explained, merges by you or by a rule with a warning.</span></a>
 <a class="card" style="--c:var(--violet)" href="tour/skills.html"><b>Skill builder</b><span>An agent drafts a skill from your code or a past run; try it, save it, run it, or make it a gate.</span></a>
@@ -20,11 +22,12 @@
 <a class="card" style="--c:var(--cyan)" href="tour/replays.html"><b>Replays</b><span>Try a new model or prompt on stories you already shipped before it touches live work.</span></a>
 </div>
 <h2 id="designs">Design notes</h2>
-<p class="note">Written before each feature was built, so some details changed; the README describes what shipped.</p>
+<p class="note">Mostly written before each feature was built, so some details changed; the README describes what shipped.</p>
 <div class="cards">
 <a class="card" style="--c:var(--amber)" href="designs/pipeline.html"><b>Agent pipeline</b><span>The pipeline itself: stories in, reviewed pull requests out, and the Agent Command screens.</span></a>
 <a class="card" style="--c:var(--violet)" href="designs/crew.html"><b>Agent crew</b><span>Standing agents, the board they write to, the trust ladder and plan-usage limits.</span></a>
 <a class="card" style="--c:var(--cyan)" href="designs/discord.html"><b>Discord and auto-merge</b><span>One agent that talks to you on Discord, approving from there, auto-merge with a grace period, and look-into.</span></a>
+<a class="card" style="--c:var(--mint)" href="designs/ship.html"><b>The ship and voice</b><span>One Bridge for every repo, the crew at stations, and running it all by voice from across the room, all on your own computer.</span></a>
 </div>
 <p class="note" style="margin-top:40px">Screens on this site are drawn for illustration, with made-up repos and stories.</p>
 </main></body></html>

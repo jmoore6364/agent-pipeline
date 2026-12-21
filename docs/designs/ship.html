@@ -1,0 +1,58 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>The ship: Bridge, Deck, comms and voice · agent-pipeline</title>
+<link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Chakra+Petch:wght@400;500;600;700&family=JetBrains+Mono:wght@400;700&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="../assets/site.css"></head><body><header class="top"><a class="brand" href="../"><i></i>agent-pipeline</a><nav>
+<a href="../tour/bridge.html">Bridge</a><a href="../tour/deck.html">Deck</a><a href="../tour/comms.html">Comms and voice</a><a href="../tour/batch.html">How a batch runs</a><a href="../tour/approvals.html">Approvals and risk</a><a href="../tour/skills.html">Skill builder</a><a href="../tour/proposals.html">Proposals and the crew</a><a href="../tour/replays.html">Replays</a>
+<a href="../designs/" class="on">Design notes</a></nav><a class="gh" href="https://github.com/jmoore6364/agent-pipeline">GitHub &rarr;</a></header><main>
+<p class="kicker">Design note</p><h1>The ship: one Bridge, a crew at stations, run by voice</h1>
+<p class="lede">Agent Command grew a screen per repo; with many repos it needed <b>one place that shows the whole fleet, and a way to run it from across the room</b> on a projector, by talking to it. This note records the choices and the options weighed.</p>
+<p class="note">Unlike the other notes, this one was written as the feature was built, so it includes what testing with a real headset changed. The <a href="../tour/bridge.html">tour</a> and the README describe what shipped.</p>
+
+<h2>Repos are the systems that keep the ship running</h2>
+<ul class="points">
+<li><b>The ship's Bridge is the home screen.</b> It answers one question first: what needs me? Systems are sorted by that, not by name, so a failing base branch or a held pull request is always at the top.</li>
+<li><b>Each repo's old Bridge became its System screen,</b> unchanged, one click from its line. Nothing a repo screen did was lost.</li>
+<li><b>The metaphor is ours.</b> A starship bridge reads instantly to most people, but the names, layout, colours and sounds are this app's own, not any show's.</li></ul>
+
+<h2>The crew as people at stations</h2>
+<ul class="points">
+<li><b>Portraits, not avatars of agents running code.</b> The Deck shows the standing crew only: the agents that build stories come and go by the dozen and stay on the Runs and System screens.</li>
+<li><b>Stations give crew a job you can name out loud.</b> "Ask Engineering" is easier to say, and easier for speech recognition to hear, than "ask the base keeper".</li>
+<li><b>The crew can advise the pipeline, never steer it.</b> We weighed letting crew interrupt a running story, and chose notes instead: a story-note is read at the next stage and cannot change the story, its criteria or the review. It needs its own permission.</li></ul>
+
+<h2>One line runs everything</h2>
+<ul class="points">
+<li><b>Two layers.</b> Plain commands ("show shop", "merge api 52") are matched instantly with no model call; everything else goes to a first officer on a quick, cheap model that sees a summary of every system.</li>
+<li><b>Commands go through the server's own routes,</b> the same ones the buttons use, so comms can never do something the UI cannot, and every check still applies.</li>
+<li><b>Read back, then confirm.</b> Speech gets things wrong, so anything that cannot be undone is said back in full and waits for "confirm" or "cancel", and expires after three minutes. Showing a screen changes nothing, so it never asks.</li></ul>
+
+<h2>Hearing: local, fast, forgiving</h2>
+<div class="pnl"><h4>Options weighed</h4><div class="row"><span class="pill mint">Chosen</span><span class="grow"><b>faster-whisper (large-v3-turbo) on the local graphics card</b><br><span class="dim">Audio never leaves the computer. About a third of a second per sentence on an RTX 2070; tens of seconds on the CPU, so a GPU is close to required.</span></span></div><div class="row"><span class="pill ">Not now</span><span class="grow"><b>The browser's built-in speech recognition</b><br><span class="dim">Free and easy, but in Chrome it sends audio to a cloud service, and it cannot be told the names of your repos and crew.</span></span></div><div class="row"><span class="pill ">Not now</span><span class="grow"><b>A cloud speech API</b><br><span class="dim">Accurate, but a running cost and a microphone streaming out of the house.</span></span></div><div class="row"><span class="pill ">Not now</span><span class="grow"><b>A dedicated wake-word engine</b><br><span class="dim">Would listen more cheaply, but needs a key or training for custom phrases. Short utterances through Whisper, with the wake phrase matched by sound, were good enough.</span></span></div></div>
+<ul class="points">
+<li><b>The page finds speech, the server reads it.</b> The browser detects when you start and stop talking, and sends just that clip. Whisper's own speech filter was turned off: on a headset mic it threw away quiet words a second time.</li>
+<li><b>Match by sound, not by spelling.</b> "Captain tabridge" and "compute her" are the wake phrase; "my computer is slow" is not. System and crew names are matched the same way, and are given to Whisper as hints.</li>
+<li><b>Tell the officer it is reading speech,</b> so it reads "a pie" as the api system, and asks which you meant only when it matters.</li></ul>
+
+<h2>What testing with a real headset changed</h2>
+<ul class="points">
+<li><b>The ship answering itself.</b> A reply that was meant to be spoken was posted back as a new command, and the ship argued with itself. The cause was a name clash in the page code, but the guards added while looking stayed: the mic closes while the ship speaks, and a line that repeats the ship's last words is ignored.</li>
+<li><b>"Listening." cost the first words.</b> After a bare "Computer", the ship said "Listening." while the mic was closed, and the start of the command was lost. It plays a short tone now and keeps listening.</li>
+<li><b>Bluetooth earbuds have two modes.</b> With the mic open they drop to phone-call quality for everything they play, so any voice sounds poor. The projector setup uses room speakers and a separate mic.</li>
+<li><b>One answer, read once.</b> A crew member who answers in chat and also leaves a board note was heard twice; notes made while answering are now not announced.</li></ul>
+
+<h2>Voices</h2>
+<div class="pnl"><h4>Options weighed</h4><div class="row"><span class="pill mint">Chosen</span><span class="grow"><b>Piper</b><br><span class="dim">Small, fast, runs on the CPU, with many free voices and a multi-speaker pack so every crew member sounds different.</span></span></div><div class="row"><span class="pill ">Not now</span><span class="grow"><b>Kokoro</b><br><span class="dim">Noticeably more natural and still fast. A good upgrade later, beside Piper rather than replacing it.</span></span></div><div class="row"><span class="pill ">Not now</span><span class="grow"><b>Voice-cloning models (XTTS, Chatterbox)</b><br><span class="dim">Slower and heavier, and XTTS is licensed for non-commercial use only.</span></span></div></div>
+
+<h2>The big screen</h2>
+<ul class="points">
+<li><b>Built for a 100-inch picture across a room:</b> sized in viewport units, no sidebar, comms as large captions, and read-backs you answer by voice.</li>
+<li><b>No mouse.</b> F fills the display, and a presenter clicker's black-screen key is push-to-talk.</li></ul>
+
+<h2>Next</h2>
+<ul class="points">
+<li>Crew answers spoken wherever you are, not only in their Deck chat, and talking to a crew member directly ("Engineering, ...").</li>
+<li>A room microphone and speakers in place of earbuds, and later a second computer for the projector.</li></ul>
+<div class="next"><span><a href="./">&larr; Design notes</a></span><span><a href="../">Home &rarr;</a></span></div>
+</main></body></html>
