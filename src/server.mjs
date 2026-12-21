@@ -23,6 +23,7 @@ import { approvalsFor, evidenceState, noteEvidence } from './approvals.mjs'
 import { autoMergeTick, holdMerge, mergeSoon, plannedMerge, reasonText } from './automerge.mjs'
 import { baseFix, fixPrompt, startBaseFix } from './basefix.mjs'
 import { chatAgent, chatOf, clearStaleRun, closeNote, crewSummary, crewTick, decidePending, deleteAgent, eventsBetween, getAgent, listAgents, observe, onCrewEvent, postNote, runAgent, saveAgent, seedCrew } from './crew.mjs'
+import { askOfficer, commsState, hear, shipPicture } from './command.mjs'
 import { discordStatus, forgetToken, openThread, refreshCommands, saveToken, say, sendTest, sendTo, startDiscord, startPairing, stopDiscord } from './discord.mjs'
 import { answerMessage, chatOpening, costText, lookCap, guessRepo, lookById, lookByThread, lookRunning, lookToProposal, lookToStory, newLook, runLook, setLook } from './look.mjs'
 import { EVENT_KINDS, cleanDiscord, digestTick, discordSettings, notify, notifyState } from './notify.mjs'
@@ -872,6 +873,7 @@ function state() {
     ledger: readJson(path.join(HOME, 'ledger.json'), {}),
     plan: { ...planUsage(), tap: tapState() },
     crew: crewSummary(),
+    comms: commsState(),
     discord: { ...discordStatus(), settings: discordSettings(), kinds: EVENT_KINDS, ...notifyState() },
     modes: MODES,
     repos: repos().map((repo) => {
@@ -1368,9 +1370,30 @@ async function pickFolder(start) {
 }
 
 async function api(req, url) {
+  return handle(req.method, url, req.method === 'POST' ? await readBody(req) : {})
+}
+
+/** Talking to the ship: a command runs the same route its button does, then the page hears of it. */
+async function command(text) {
+  const dispatch = async (pathname, body) => {
+    const out = await handle('POST', new URL(pathname, 'http://local'), body)
+    pushState()
+    return out
+  }
+  const officer = getAgent('crew-lead')?.name || 'First officer'
+  const out = await hear(text, {
+    ship: shipPicture(state()),
+    dispatch,
+    officer,
+    ask: (said, earlier, ship) => askOfficer(said, earlier, ship, { officer }).finally(() => pushState())
+  })
+  pushState()
+  return out
+}
+
+async function handle(method, url, body) {
   const q = url.searchParams
-  const route = `${req.method} ${url.pathname}`
-  const body = req.method === 'POST' ? await readBody(req) : {}
+  const route = `${method} ${url.pathname}`
 
   switch (route) {
     case 'GET /api/state':
@@ -1557,6 +1580,8 @@ async function api(req, url) {
       throw new Error('Unknown action.')
     case 'POST /api/crew':
       return crewAction(body)
+    case 'POST /api/command':
+      return command(String(body.text || ''))
     case 'POST /api/discord':
       return discordAction(body)
     case 'POST /api/automerge': {

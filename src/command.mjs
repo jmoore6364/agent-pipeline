@@ -1,0 +1,397 @@
+// Ship's comms: run everything by talking to the ship, typed now and spoken later.
+//
+// What you say is matched first against a few plain forms ("show peach", "stop the
+// coin-op runner", "merge dojo 809"), which answer at once. Anything else goes to a
+// first officer agent that knows the ship's state and answers with commands. Every
+// command goes through the same routes as the UI's buttons, with your authority:
+// commands are yours, not the crew's. Anything that cannot be undone is read back
+// first and waits for "confirm".
+import path from 'node:path'
+import { HOME, agentEnv, readJson, record, runAsync, takeSlot, writeJson } from './core.mjs'
+
+const FILE = path.join(HOME, 'command.json')
+const KEEP = 200
+const CONFIRM_MS = 3 * 60_000
+
+export const SCREENS = ['bridge', 'system', 'deck', 'queue', 'approvals', 'agents', 'crew', 'skills', 'memory', 'proposals', 'usage', 'evals', 'runs', 'limits']
+
+/**
+ * What can be done by command. `risk: 'confirm'` is read back and waits for a yes.
+ * `call` turns arguments into a route of the server's own API; `view` is done by the
+ * page itself (switching screens).
+ */
+export const COMMANDS = {
+  open: {
+    help: 'Show a screen, or a system (repo): { screen, repo? }',
+    view: (a) => ({ screen: SCREENS.includes(a.screen) ? a.screen : a.repo ? 'system' : 'bridge', repo: a.repo || null })
+  },
+  'runner-start': {
+    help: "Start a system's runner: { repo }",
+    call: (a) => ['/api/runner', { repo: a.repo, action: 'start' }],
+    said: (a) => `Starting the ${short(a.repo)} runner.`
+  },
+  'runner-stop': {
+    help: "Stop a system's runner: { repo }",
+    risk: 'confirm',
+    readback: (a) => `Stop the ${short(a.repo)} runner? Stories it is building stop where they are and continue when it starts again.`,
+    call: (a) => ['/api/runner', { repo: a.repo, action: 'stop' }],
+    said: (a) => `The ${short(a.repo)} runner is stopped.`
+  },
+  queue: {
+    help: 'Queue a story for the agents: { repo, issue }',
+    call: (a) => ['/api/queue', { repo: a.repo, issue: a.issue, queued: true }],
+    said: (a) => `${short(a.repo)} #${a.issue} is queued.`
+  },
+  unqueue: {
+    help: 'Take a story out of the queue: { repo, issue }',
+    call: (a) => ['/api/queue', { repo: a.repo, issue: a.issue, queued: false }],
+    said: (a) => `${short(a.repo)} #${a.issue} is out of the queue.`
+  },
+  merge: {
+    help: "Approve and merge one of the pipeline's pull requests: { repo, number }",
+    risk: 'confirm',
+    readback: (a, ship) => {
+      const pr = ship.repos.find((r) => r.name === a.repo)?.prs.find((p) => p.number === a.number)
+      return `Merge ${short(a.repo)} #${a.number}${pr ? `, "${pr.title}"` : ''}${pr?.held ? `. It is held: ${pr.held}` : ''}? Merging cannot be undone.`
+    },
+    call: (a) => ['/api/approvals', { repo: a.repo, number: a.number, action: 'approve' }],
+    said: (a) => `${short(a.repo)} #${a.number} is merged.`
+  },
+  'send-back': {
+    help: 'Send a pull request back to the agents with a note: { repo, number, note }',
+    risk: 'confirm',
+    readback: (a) => `Send ${short(a.repo)} #${a.number} back with the note "${a.note}"? The pull request is closed and its stories are queued again.`,
+    call: (a) => ['/api/approvals', { repo: a.repo, number: a.number, action: 'send-back', note: a.note }],
+    said: (a) => `${short(a.repo)} #${a.number} is sent back.`
+  },
+  preview: {
+    help: "Run a pull request (or the base branch, without number) to try it: { repo, number? }",
+    call: (a) => ['/api/previews', { action: 'launch', repo: a.repo, pr: a.number || null }],
+    said: (a) => `Starting ${a.number ? `#${a.number}` : 'the base branch'} of ${short(a.repo)}. The first start takes a few minutes.`
+  },
+  'crew-approve': {
+    help: 'Approve something a crew agent asked for: { id }',
+    risk: 'confirm',
+    readback: (a, ship) => `Approve "${ship.crewAsks.find((x) => x.id === a.id)?.text || a.id}"?`,
+    call: (a) => ['/api/crew', { action: 'decide', id: a.id, approve: true }],
+    said: () => 'Approved.'
+  },
+  'crew-decline': {
+    help: 'Decline something a crew agent asked for: { id }',
+    call: (a) => ['/api/crew', { action: 'decide', id: a.id, approve: false }],
+    said: () => 'Declined.'
+  },
+  'crew-ask': {
+    help: 'Pass a message to a crew agent, who answers in its own chat on the Deck: { agent, text }',
+    call: (a) => ['/api/crew', { action: 'chat', id: a.agent, text: a.text }],
+    said: (a) => `Passed to ${a.agent}. Its answer will be on the Deck.`
+  },
+  'crew-switch': {
+    help: 'Switch the crew on or off: { on }',
+    risk: 'confirm',
+    readback: (a) => (a.on ? 'Switch the crew on? They wake on their own and act within their permissions.' : 'Switch the crew off?'),
+    call: (a) => ['/api/crew', { action: 'switch', on: Boolean(a.on) }],
+    said: (a) => `The crew is ${a.on ? 'on' : 'off'}.`
+  },
+  model: {
+    help: 'Change the model every pipeline agent runs on: { model }',
+    risk: 'confirm',
+    readback: (a) => `Switch every pipeline agent to ${a.model}?`,
+    call: (a) => ['/api/settings', { model: a.model }],
+    said: (a) => `Agents now run on ${a.model}.`
+  },
+  scout: {
+    help: 'Send the scout to look for new proposals in a system: { repo }',
+    call: (a) => ['/api/scout', { repo: a.repo }],
+    said: (a) => `The scout is looking at ${short(a.repo)}.`
+  }
+}
+
+const short = (name = '') => String(name).split('/').pop()
+
+// ---------------------------------------------------------------- words
+
+/** Wake words and the like, taken off the front of what was said. */
+export const stripWake = (text) =>
+  String(text || '')
+    .trim()
+    .replace(/^(captain to bridge|computer|bridge|ship)\b[\s,.:!-]*/i, '')
+    .trim()
+
+const YES = /^(yes|yeah|yep|confirm(ed)?|do it|go ahead|affirmative|make it so|engage|proceed)\b/i
+const NO = /^(no|nope|cancel|abort|belay that|never ?mind|stop that)\b/i
+
+/** The system a word names: its short name, ignoring case, dashes and spaces ("coin op" is coin-op). */
+export function repoByWord(word, repos) {
+  const flat = (s) => String(s).toLowerCase().replace(/[^a-z0-9]/g, '')
+  const w = flat(word)
+  if (!w) return null
+  return repos.find((r) => flat(short(r.name)) === w) || repos.find((r) => flat(short(r.name)).startsWith(w) && w.length >= 3) || null
+}
+
+const SCREEN_WORDS = { bridge: 'bridge', deck: 'deck', crew: 'crew', queue: 'queue', approvals: 'approvals', agents: 'agents', chats: 'agents', skills: 'skills', memory: 'memory', proposals: 'proposals', usage: 'usage', evals: 'evals', runs: 'runs', limits: 'limits', settings: 'limits' }
+
+/**
+ * The plain forms, matched without asking an agent. Returns { id, args } or null.
+ * Kept deliberately narrow: anything unusual goes to the first officer.
+ */
+export function quickMatch(text, repos) {
+  const t = text.toLowerCase().replace(/[.!?]+$/, '').replace(/\s+/g, ' ').trim()
+  let m
+  if ((m = /^(?:show|open|go to|switch to|on screen|take me to)(?: me)?(?: the)? ([a-z0-9 -]+?)(?: screen| system)?$/.exec(t))) {
+    if (SCREEN_WORDS[m[1]]) return { id: 'open', args: { screen: SCREEN_WORDS[m[1]] } }
+    const repo = repoByWord(m[1], repos)
+    if (repo) return { id: 'open', args: { screen: 'system', repo: repo.name } }
+    return null
+  }
+  if ((m = /^(start|stop) (?:the )?([a-z0-9 -]+?) runner$/.exec(t)) || (m = /^(start|stop) (?:the )?runner (?:on|for|in) ([a-z0-9 -]+)$/.exec(t))) {
+    const repo = repoByWord(m[2], repos)
+    return repo ? { id: m[1] === 'start' ? 'runner-start' : 'runner-stop', args: { repo: repo.name } } : null
+  }
+  if ((m = /^(?:merge|approve) ([a-z0-9 -]+?) (?:pr |pull request |number )?#?(\d+)$/.exec(t))) {
+    const repo = repoByWord(m[1], repos)
+    return repo ? { id: 'merge', args: { repo: repo.name, number: Number(m[2]) } } : null
+  }
+  if ((m = /^(un)?queue ([a-z0-9 -]+?) (?:story |issue |number )?#?(\d+)$/.exec(t))) {
+    const repo = repoByWord(m[2], repos)
+    return repo ? { id: m[1] ? 'unqueue' : 'queue', args: { repo: repo.name, issue: Number(m[3]) } } : null
+  }
+  if ((m = /^(?:try|preview|run) ([a-z0-9 -]+?) (?:pr |pull request |number )?#?(\d+)$/.exec(t))) {
+    const repo = repoByWord(m[1], repos)
+    return repo ? { id: 'preview', args: { repo: repo.name, number: Number(m[2]) } } : null
+  }
+  return null
+}
+
+// ---------------------------------------------------------------- the conversation
+
+export const readComms = () => readJson(FILE, { messages: [], pending: null, busy: null })
+const saveComms = (c) => writeJson(FILE, { ...c, messages: c.messages.slice(-KEEP) })
+
+/** For the page: the recent messages, what waits for a yes, and whether the first officer is thinking. */
+export function commsState() {
+  const c = readComms()
+  const pending = c.pending && Date.parse(c.pending.at) > Date.now() - CONFIRM_MS ? c.pending : null
+  return { messages: c.messages.slice(-40), pending, busy: Boolean(c.busy && Date.parse(c.busy.at) > Date.now() - 5 * 60_000) }
+}
+
+/** Checks a command's arguments against the ship, so a mistyped repo or number fails with a sentence. */
+function check(cmd, ship) {
+  const spec = COMMANDS[cmd.id]
+  if (!spec) throw new Error(`I do not know how to ${cmd.id}.`)
+  const a = { ...(cmd.args || {}) }
+  if ('repo' in a || /runner|queue|merge|send-back|preview|scout/.test(cmd.id)) {
+    const repo = ship.repos.find((r) => r.name === a.repo) || repoByWord(a.repo, ship.repos)
+    if (!repo && cmd.id !== 'open') throw new Error(`There is no system called ${a.repo || '(none given)'}.`)
+    if (repo) a.repo = repo.name
+  }
+  for (const k of ['number', 'issue']) if (k in a && a[k] != null) a[k] = Number(a[k])
+  if (cmd.id === 'merge' || cmd.id === 'send-back') {
+    const pr = ship.repos.find((r) => r.name === a.repo)?.prs.find((p) => p.number === a.number)
+    if (!pr) throw new Error(`${short(a.repo)} has no open pull request #${a.number} from the pipeline.`)
+  }
+  if (cmd.id === 'send-back' && !String(a.note || '').trim()) throw new Error('Say what to change: the agents get your note.')
+  return { id: cmd.id, args: a }
+}
+
+/**
+ * Runs a checked command. `dispatch(path, body)` is the server's own route, so a
+ * command does exactly what the button does. Returns what to say and, for a screen,
+ * where the page should go.
+ */
+async function execute(cmd, ship, dispatch) {
+  const spec = COMMANDS[cmd.id]
+  if (spec.view) return { said: '', view: spec.view(cmd.args) }
+  const [route, body] = spec.call(cmd.args)
+  await dispatch(route, body)
+  return { said: spec.said(cmd.args, ship) }
+}
+
+/**
+ * One thing said to the ship. `ship` is a compact picture of the ship (see shipPicture),
+ * `dispatch` runs a route, `ask` asks the first officer (an agent) when no plain form fits.
+ * Answers at once for confirmations and plain forms; the agent's answer is saved when it comes.
+ */
+export async function hear(raw, { ship, dispatch, ask, officer = 'First officer' }) {
+  const text = stripWake(raw).slice(0, 2000)
+  if (!text) return { said: 'Listening.' }
+  const c = readComms()
+  const now = () => new Date().toISOString()
+  c.messages.push({ from: 'you', text, at: now() })
+  const reply = (entry) => {
+    const msg = { from: 'ship', who: officer, at: now(), ...entry }
+    c.messages.push(msg)
+    saveComms(c)
+    return msg
+  }
+
+  // A yes or no answers what is waiting, if anything is.
+  const pending = c.pending && Date.parse(c.pending.at) > Date.now() - CONFIRM_MS ? c.pending : null
+  if (pending && YES.test(text)) {
+    c.pending = null
+    try {
+      const done = await execute(pending.command, ship, dispatch)
+      return reply({ text: done.said, view: done.view, did: [pending.command.id] })
+    } catch (error) {
+      return reply({ text: `That did not work: ${firstLine(error)}`, error: true })
+    }
+  }
+  if (pending && NO.test(text)) {
+    c.pending = null
+    return reply({ text: 'Cancelled.' })
+  }
+  if (!pending && (YES.test(text) || NO.test(text)) && text.split(' ').length <= 3) return reply({ text: 'Nothing is waiting for a yes or no.' })
+
+  const quick = quickMatch(text, ship.repos)
+  if (quick) return reply(await run([quick], c, ship, dispatch))
+
+  // Anything else: the first officer. Saved now as thinking; the answer is added when it comes.
+  if (c.busy && Date.parse(c.busy.at) > Date.now() - 5 * 60_000) return reply({ text: 'Still working on the last one. Give me a moment.' })
+  c.busy = { at: now() }
+  saveComms(c)
+  ;(async () => {
+    let entry
+    try {
+      const out = await ask(text, c.messages.slice(-12, -1), ship)
+      const later = readComms()
+      later.busy = null
+      const ran = await run(out.commands || [], later, ship, dispatch)
+      entry = { text: [out.reply, ran.text].filter(Boolean).join(' '), view: ran.view, did: ran.did, costUsd: out.costUsd }
+      later.messages.push({ from: 'ship', who: officer, at: now(), ...entry })
+      saveComms(later)
+    } catch (error) {
+      const later = readComms()
+      later.busy = null
+      later.messages.push({ from: 'ship', who: officer, at: now(), text: `I could not work that out: ${firstLine(error)}`, error: true })
+      saveComms(later)
+    }
+  })()
+  return { thinking: true }
+}
+
+/**
+ * Carries out commands in order: safe ones at once, and the first that needs a yes is
+ * read back and waits; any after it are left for you to ask again.
+ */
+async function run(commands, c, ship, dispatch) {
+  const said = []
+  const did = []
+  let view = null
+  for (let i = 0; i < commands.length; i++) {
+    let cmd
+    try {
+      cmd = check(commands[i], ship)
+    } catch (error) {
+      said.push(firstLine(error))
+      continue
+    }
+    if (COMMANDS[cmd.id].risk === 'confirm') {
+      c.pending = { at: new Date().toISOString(), command: cmd, readback: COMMANDS[cmd.id].readback(cmd.args, ship) }
+      said.push(c.pending.readback, 'Say confirm or cancel.')
+      if (i < commands.length - 1) said.push('Ask me for the rest once this is settled.')
+      break
+    }
+    try {
+      const done = await execute(cmd, ship, dispatch)
+      if (done.view) view = done.view
+      if (done.said) said.push(done.said)
+      did.push(cmd.id)
+    } catch (error) {
+      said.push(`${cmd.id} did not work: ${firstLine(error)}`)
+    }
+  }
+  return { text: said.join(' ') || (view ? 'On screen.' : ''), view, did }
+}
+
+const firstLine = (error) => String(error?.message || error).split('\n')[0]
+
+// ---------------------------------------------------------------- the first officer
+
+/** Why a pull request is held, in words: each reason once, with the files it is about. */
+export function holdText(reasons = []) {
+  const byWhy = new Map()
+  for (const r of reasons) {
+    const why = String(r?.why || r || '').trim()
+    if (!why) continue
+    if (!byWhy.has(why)) byWhy.set(why, [])
+    if (r?.file) byWhy.get(why).push(r.file)
+  }
+  if (!byWhy.size) return 'held for a look'
+  return [...byWhy].map(([why, files]) => (files.length ? `${why} (${files.slice(0, 3).join(', ')}${files.length > 3 ? ` and ${files.length - 3} more` : ''})` : why)).join('; ')
+}
+
+/** The ship as the first officer sees it: small, so it answers fast. Built from the page's state. */
+export function shipPicture(state) {
+  return {
+    repos: (state.repos || []).map((r) => ({
+      name: r.name,
+      runner: r.runnerPid ? r.status?.state || 'running' : 'stopped',
+      working: (r.status?.work || []).map((w) => `${w.key} ${w.stage || ''}`.trim()),
+      queued: (r.issues || []).filter((i) => i.state === 'ready').map((i) => ({ number: i.number, title: i.title })),
+      blocked: (r.issues || []).filter((i) => i.state === 'blocked').map((i) => ({ number: i.number, title: i.title })),
+      prs: (r.approvals || []).map((p) => ({ number: p.number, title: p.title, risk: p.level, held: p.held || p.level === 'held' ? holdText(p.reasons) : '' })),
+      setupFailure: r.setupFailure?.title || ''
+    })),
+    crewAsks: (state.crew?.pending || []).map((p) => ({ id: p.id, text: p.text })),
+    crew: (state.crew?.agents || []).filter((a) => !a.broken).map((a) => ({ id: a.id, name: a.name })),
+    model: state.settings?.model || '',
+    usageTodayUsd: Number((state.today?.costUsd || 0).toFixed(2))
+  }
+}
+
+export const ASK_SCHEMA = {
+  type: 'object',
+  required: ['reply', 'commands'],
+  properties: {
+    reply: { type: 'string', description: 'What you say back: one to three short spoken sentences.' },
+    commands: {
+      type: 'array',
+      maxItems: 6,
+      items: {
+        type: 'object',
+        required: ['id', 'args'],
+        properties: { id: { enum: Object.keys(COMMANDS) }, args: { type: 'object' } }
+      }
+    }
+  }
+}
+
+export function askPrompt(text, earlier, ship, officer) {
+  return `You are ${officer}, the first officer of a ship whose systems are software repositories. Agents build the stories in them (GitHub issues) and open pull requests; the captain, who is talking to you, decides. The captain talks to you by text or by voice on a big screen, so answer like someone speaking: one to three short sentences, no lists, no markdown, numbers said plainly.
+
+You act only through these commands, with the captain's authority. Use the exact repo names from the ship below. Commands marked "confirm" are read back to the captain and wait for a yes; you do not need to ask first yourself.
+${Object.entries(COMMANDS).map(([id, c]) => `- ${id}${c.risk === 'confirm' ? ' (confirm)' : ''}: ${c.help}`).join('\n')}
+Screens for open: ${SCREENS.join(', ')}.
+
+When the captain asks a question, answer it from the ship below and give no commands. When they ask for something, give the commands and say briefly what you are doing. When it is unclear which system or number they mean, ask instead of guessing. Never invent pull request or story numbers.
+
+# The ship now
+\`\`\`json
+${JSON.stringify(ship).slice(0, 40000)}
+\`\`\`
+${earlier.length ? `\n# Said just before\n${earlier.map((m) => `${m.from === 'you' ? 'Captain' : officer}: ${m.text}`).join('\n')}\n` : ''}
+# The captain says
+${text}
+`
+}
+
+/** Asks the first officer, as a headless agent run that only reads what it is given. */
+export async function askOfficer(text, earlier, ship, { model = 'claude-haiku-5-5', officer = 'First officer' } = {}) {
+  let release = null
+  try {
+    while (!(release = takeSlot())) await new Promise((r) => setTimeout(r, 1000))
+    const args = ['-p', '--output-format', 'json', '--json-schema', JSON.stringify(ASK_SCHEMA), '--permission-mode', 'dontAsk', '--tools', '', '--max-budget-usd', '0.5', '--model', model]
+    const result = await runAsync('claude', args, { cwd: HOME, input: askPrompt(text, earlier, ship, officer), baseEnv: agentEnv(), timeoutMs: 3 * 60_000 })
+    let parsed
+    try {
+      parsed = JSON.parse(result.stdout)
+    } catch {
+      throw new Error(`no answer: ${result.out.trim().split('\n').slice(-1)[0] || 'empty'}`)
+    }
+    record(parsed.total_cost_usd || 0)
+    if (parsed.is_error || !parsed.structured_output) throw new Error(String(parsed.result || parsed.subtype).slice(0, 200))
+    return { ...parsed.structured_output, costUsd: parsed.total_cost_usd || 0 }
+  } finally {
+    release?.()
+  }
+}

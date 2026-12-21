@@ -1,6 +1,7 @@
 import { AnimatePresence, motion } from 'motion/react'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { get, listen, post } from './api.js'
+import Comms from './Comms.jsx'
 import { attention, chatBus, notable, parseLog } from './lib.js'
 import { Button, ConfirmButton, Dot, Pill } from './ui.jsx'
 import Agents from './views/Agents.jsx'
@@ -413,6 +414,11 @@ export default function App() {
     setRepoName(name)
     if (current.ship) location.hash = 'system'
   }
+  // Where comms says to go: a screen, and for a system's screen which system.
+  const go = useCallback((to) => {
+    if (to.repo) setRepoName(to.repo)
+    location.hash = to.screen
+  }, [])
 
   return (
     <div className="flex min-h-full flex-wrap items-stretch">
@@ -485,7 +491,7 @@ export default function App() {
         </a>
       </nav>
 
-      <main className="box-border flex min-w-0 flex-[999] basis-[560px] flex-col gap-5 px-7 pt-6 pb-10">
+      <main className="box-border flex min-w-0 flex-[999] basis-[560px] flex-col gap-5 px-7 pt-6 pb-0">
         <header className="flex flex-wrap items-center gap-x-5 gap-y-3">
           <div className="flex flex-1 basis-72 flex-col gap-1">
             <span className={`text-xs tracking-[0.2em] ${linked ? 'text-cyan' : 'text-coral'}`}>
@@ -551,9 +557,10 @@ export default function App() {
             </motion.div>
           </AnimatePresence>
         )}
+        {state && <Comms comms={state.comms} fail={fail} go={go} />}
       </main>
 
-      <div aria-live="polite" className="pointer-events-none fixed right-5 bottom-5 z-50 flex w-[min(380px,calc(100vw-40px))] flex-col gap-2">
+      <div aria-live="polite" className="pointer-events-none fixed right-5 bottom-44 z-50 flex w-[min(380px,calc(100vw-40px))] flex-col gap-2">
         <AnimatePresence>
           {toasts.map((t) => (
             <motion.div
