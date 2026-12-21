@@ -24,7 +24,7 @@ import { autoMergeTick, holdMerge, mergeSoon, plannedMerge, reasonText } from '.
 import { baseFix, fixPrompt, startBaseFix } from './basefix.mjs'
 import { chatAgent, chatOf, clearStaleRun, closeNote, crewSummary, crewTick, decidePending, deleteAgent, eventsBetween, getAgent, listAgents, observe, onCrewEvent, postNote, runAgent, saveAgent, seedCrew } from './crew.mjs'
 import { askOfficer, commsState, hear, shipPicture } from './command.mjs'
-import { stopEars, transcribe, voiceStatus, wakeOf, warmEars } from './voice.mjs'
+import { cleanSpeech, quietNow, speechSettings, stopEars, synthesize, transcribe, voiceFor, voiceList, voiceStatus, wakeOf, warmEars } from './voice.mjs'
 import { discordStatus, forgetToken, openThread, refreshCommands, saveToken, say, sendTest, sendTo, startDiscord, startPairing, stopDiscord } from './discord.mjs'
 import { answerMessage, chatOpening, costText, lookCap, guessRepo, lookById, lookByThread, lookRunning, lookToProposal, lookToStory, newLook, runLook, setLook } from './look.mjs'
 import { EVENT_KINDS, cleanDiscord, digestTick, discordSettings, notify, notifyState } from './notify.mjs'
@@ -875,7 +875,10 @@ function state() {
     plan: { ...planUsage(), tap: tapState() },
     crew: crewSummary(),
     comms: commsState(),
-    voice: voiceStatus(),
+    voice: (() => {
+      const speech = speechSettings(settings().speech)
+      return { ...voiceStatus(), voices: voiceList(), speech, quiet: quietNow(speech) }
+    })(),
     discord: { ...discordStatus(), settings: discordSettings(), kinds: EVENT_KINDS, ...notifyState() },
     modes: MODES,
     repos: repos().map((repo) => {
@@ -1631,6 +1634,10 @@ async function handle(method, url, body) {
         stopEars()
         return voiceStatus()
       }
+      if (body.action === 'speech') {
+        saveSettings({ speech: cleanSpeech(body.speech || {}, settings().speech || {}) })
+        return {}
+      }
       throw new Error('Unknown action.')
     case 'POST /api/discord':
       return discordAction(body)
@@ -1752,6 +1759,20 @@ export function startServer({ port = 4317, open = true, background = true } = {}
       streams.add(res)
       req.on('close', () => streams.delete(res))
       return
+    }
+
+    if (req.method === 'POST' && url.pathname === '/api/voice/say') {
+      // Speech for the page to play: who says it decides the voice (or a voice to try, from the picker).
+      try {
+        const body = await readBody(req)
+        const speech = speechSettings(settings().speech)
+        const pick = body.try ? cleanSpeech({ cast: { trial: body.try } }).cast.trial : voiceFor(String(body.who || 'ship'), speech)
+        const wav = await synthesize(String(body.text || '').slice(0, 1500), pick.voice, pick.speaker, pick.rate)
+        res.writeHead(200, { 'Content-Type': 'audio/wav', 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff' })
+        return res.end(wav)
+      } catch (error) {
+        return send(400, 'application/json', JSON.stringify({ error: error.message }))
+      }
     }
 
     if (req.method === 'POST' && url.pathname === '/api/voice/hear') {

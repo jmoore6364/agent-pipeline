@@ -222,6 +222,8 @@ export function saveSettings(patch) {
   if (patch.crewEnabled !== undefined) next.crewEnabled = Boolean(patch.crewEnabled)
   // Checked by notify.mjs's cleanDiscord before it gets here.
   if (patch.discord && typeof patch.discord === 'object') next.discord = patch.discord
+  // Checked by voice.mjs's cleanSpeech before it gets here.
+  if (patch.speech && typeof patch.speech === 'object') next.speech = patch.speech
   writeJson(SETTINGS_FILE, next)
   return next
 }

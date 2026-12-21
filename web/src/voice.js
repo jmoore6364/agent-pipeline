@@ -132,3 +132,126 @@ export async function sendUtterance(pcm, mode) {
   if (!res.ok) throw new Error(out.error || `The server answered ${res.status}.`)
   return out
 }
+
+// ---------------------------------------------------------------- one tab at a time
+
+/**
+ * Holds a lock shared by every tab of this page, so one tab listens and one speaks: with two
+ * open, a command would otherwise run twice and every reply be said twice. Resolves with a
+ * release function, or null when another tab has it (with wait, once that tab lets go).
+ */
+export function claim(name, { wait = false } = {}) {
+  if (!navigator.locks) return Promise.resolve(() => {})
+  return new Promise((resolve) => {
+    navigator.locks
+      .request(name, { ifAvailable: !wait }, (lock) => {
+        if (!lock) return resolve(null)
+        return new Promise((release) => resolve(release))
+      })
+      .catch(() => resolve(null))
+  })
+}
+
+// ---------------------------------------------------------------- speaking
+
+const queue = []
+let current = null // { audio, url }
+const listeners = new Set()
+const notify = (on) => listeners.forEach((fn) => fn(on))
+
+/** Whether this screen speaks: on unless switched off here (each screen decides for itself). */
+export const voiceOn = () => localStorage.getItem('ship-speak') !== '0'
+export function setVoiceOn(on) {
+  localStorage.setItem('ship-speak', on ? '1' : '0')
+  if (on) takeVoice()
+  else {
+    hush()
+    voiceLock?.()
+    voiceLock = null
+  }
+}
+
+// The tab that speaks: the first with voice on, then the next when it closes.
+let voiceLock = null
+let asking = false
+function takeVoice() {
+  if (voiceLock || asking) return
+  asking = true
+  claim('ship-voice', { wait: true }).then((release) => {
+    asking = false
+    if (!voiceOn()) return release?.()
+    voiceLock = release
+  })
+}
+if (voiceOn()) takeVoice()
+
+/** Calls fn(true) when the ship starts speaking and fn(false) when it is done. */
+export function onSpeaking(fn) {
+  listeners.add(fn)
+  return () => listeners.delete(fn)
+}
+
+/** Text as it should be said: no markdown, links or owners, numbers said as numbers. */
+export function spoken(text) {
+  return String(text || '')
+    .replace(/```[\s\S]*?```/g, ' ')
+    .replace(/https?:\/\/\S+/g, 'a link')
+    .replace(/`([^`]*)`/g, '$1')
+    .replace(/\*\*|__|~~/g, '')
+    .replace(/^\s*(#+|>|[-*]\s)\s*/gm, '')
+    .replace(/(?<![\w/.])(?=[\w-]*\d)[\w-]+\/([\w.-]+)(?![\w/])/g, '$1') // owner/repo (a GitHub login, with digits) is just repo
+    .replace(/#(\d+)/g, 'number $1')
+    .replace(/\s+/g, ' ')
+    .trim()
+}
+
+/** Queues something to say in a speaker's voice (`who`: 'ship' or a crew id), or a voice to try. */
+export function say(text, who = 'ship', { trial = null, force = false } = {}) {
+  const words = spoken(text)
+  // ▶ Play speaks wherever it is pressed; everything else only in the tab that has the voice.
+  if (!words || (!force && (!voiceOn() || !voiceLock))) return
+  queue.push({ words, who, trial })
+  playNext()
+}
+
+/** Stops speaking now, and forgets what was waiting. */
+export function hush() {
+  queue.length = 0
+  if (current) {
+    current.audio.pause()
+    URL.revokeObjectURL(current.url)
+    current = null
+    notify(false)
+  }
+}
+
+async function playNext() {
+  if (current || !queue.length) return
+  const { words, who, trial } = queue.shift()
+  current = { audio: null, url: '' }
+  notify(true)
+  const done = () => {
+    if (current?.url) URL.revokeObjectURL(current.url)
+    current = null
+    // A moment of quiet before listening again, so the room's echo of the ship is not heard as you.
+    setTimeout(() => (current ? null : notify(false)), 350)
+    playNext()
+  }
+  try {
+    const res = await fetch('/api/voice/say', {
+      method: 'POST',
+      headers: { 'x-pipeline-token': window.PIPELINE_TOKEN, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ text: words, who, try: trial })
+    })
+    if (!res.ok) throw new Error((await res.json().catch(() => ({}))).error || `The server answered ${res.status}.`)
+    if (!current) return // hushed while it was being made
+    current.url = URL.createObjectURL(await res.blob())
+    current.audio = new Audio(current.url)
+    current.audio.onended = done
+    current.audio.onerror = done
+    await current.audio.play()
+  } catch (error) {
+    console.warn('The ship could not speak:', error.message)
+    if (current) done()
+  }
+}

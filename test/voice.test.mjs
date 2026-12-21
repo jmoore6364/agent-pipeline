@@ -20,3 +20,39 @@ test('speech without a wake word is not for the ship', () => {
   assert.equal(wakeOf('My computer is slow'), null)
   assert.equal(wakeOf('Computers are fun'), null)
 })
+
+const { cleanSpeech, quietNow, speechSettings, voiceFor } = await import('../src/voice.mjs')
+const { writeFileSync, mkdirSync } = await import('node:fs')
+
+test('quiet hours, across midnight or within a day', () => {
+  const at = (h, m = 0) => new Date(2026, 11, 20, h, m)
+  const night = speechSettings({ quietFrom: '22:00', quietTo: '07:00' })
+  assert.equal(quietNow(night, at(23)), true)
+  assert.equal(quietNow(night, at(3)), true)
+  assert.equal(quietNow(night, at(7)), false)
+  assert.equal(quietNow(night, at(12)), false)
+  const lunch = speechSettings({ quietFrom: '12:00', quietTo: '13:00' })
+  assert.equal(quietNow(lunch, at(12, 30)), true)
+  assert.equal(quietNow(lunch, at(13, 0)), false)
+})
+
+test('every speaker has a voice: chosen, the default cast, or a pack speaker of its own', () => {
+  const speech = speechSettings({ cast: { steward: { voice: 'en_US-joe-medium', speaker: null, rate: 1.15 } } })
+  assert.deepEqual(voiceFor('steward', speech), { voice: 'en_US-joe-medium', speaker: null, rate: 1.15 })
+  assert.equal(voiceFor('crew-lead', speech).voice, 'en_US-ryan-high')
+  const newcomer = voiceFor('night-watch', speech)
+  assert.equal(newcomer.voice, 'en_GB-vctk-medium')
+  assert.equal(newcomer.speaker, voiceFor('night-watch', speech).speaker)
+  assert.notEqual(newcomer.speaker, voiceFor('day-watch', speech).speaker)
+})
+
+test('only downloaded voices can be chosen, and numbers are kept in range', () => {
+  const dir = path.join(process.env.AGENT_PIPELINE_HOME, 'voice', 'voices')
+  mkdirSync(dir, { recursive: true })
+  writeFileSync(path.join(dir, 'en_GB-vctk-medium.onnx'), '')
+  writeFileSync(path.join(dir, 'en_GB-vctk-medium.onnx.json'), JSON.stringify({ num_speakers: 109 }))
+  assert.throws(() => cleanSpeech({ cast: { steward: { voice: 'en_US-nobody-medium' } } }), /not downloaded/)
+  assert.throws(() => cleanSpeech({ quietFrom: '25:00' }), /time like 22:00/)
+  const out = cleanSpeech({ cast: { steward: { voice: 'en_GB-vctk-medium', speaker: 500, rate: 9 } }, announce: false })
+  assert.deepEqual(out, { announce: false, cast: { steward: { voice: 'en_GB-vctk-medium', speaker: 108, rate: 1.6 } } })
+})

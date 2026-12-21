@@ -2,7 +2,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { post } from './api.js'
 import { Button, Dot } from './ui.jsx'
-import { openMic, sendUtterance } from './voice.js'
+import { claim, hush, onSpeaking, openMic, say, sendUtterance, setVoiceOn, voiceOn } from './voice.js'
 
 const SCREENS = new Set(['bridge', 'system', 'deck', 'queue', 'approvals', 'agents', 'crew', 'skills', 'memory', 'proposals', 'usage', 'evals', 'runs', 'limits'])
 
@@ -10,7 +10,7 @@ const SCREENS = new Set(['bridge', 'system', 'deck', 'queue', 'approvals', 'agen
  * The comms bar along the bottom of every screen: what you said, what the ship said back,
  * and Confirm or Cancel when it read something back. `go` moves the page when a reply says to.
  */
-export default function Comms({ comms, voice, fail, go }) {
+export default function Comms({ comms, crew, voice, fail, go }) {
   const [text, setText] = useState('')
   const [open, setOpen] = useState(false)
   const [sending, setSending] = useState(false)
@@ -31,6 +31,7 @@ export default function Comms({ comms, voice, fail, go }) {
     if (!last || last.at === applied.current) return
     applied.current = last.at
     if (last.view && SCREENS.has(last.view.screen)) go(last.view)
+    if (last.text && last.text !== 'On screen.') say(last.text, 'crew-lead')
   }, [comms, messages, go])
 
   // "/" from anywhere puts you on the line, as long as you are not typing somewhere else.
@@ -100,7 +101,7 @@ export default function Comms({ comms, voice, fail, go }) {
           </Button>
         </div>
       )}
-      <VoiceBar voice={voice} fail={fail} go={go} />
+      <VoiceBar voice={voice} crew={crew} fail={fail} go={go} />
       <form
         className="mt-2.5 flex gap-2"
         onSubmit={(e) => {
@@ -135,13 +136,50 @@ const AWAKE_MS = 8000
  * "Captain to bridge"; holding Talk (or the ` key) acts on anything said while held.
  * What was heard shows as a caption, so you can see it understood before it acts.
  */
-function VoiceBar({ voice, fail, go }) {
+function VoiceBar({ voice, crew, fail, go }) {
   const [listening, setListening] = useState(false)
   const [level, setLevel] = useState(0)
   const [talking, setTalking] = useState(false)
   const [caption, setCaption] = useState(null) // { text, kind: 'working' | 'heard' | 'ignored' | 'awake' | 'error' }
   const mic = useRef(null)
   const awakeUntil = useRef(0)
+  const [speaks, setSpeaks] = useState(voiceOn)
+  const [speaking, setSpeaking] = useState(false)
+
+  // While the ship talks, the mic does not listen, so it never hears itself.
+  useEffect(
+    () =>
+      onSpeaking((on) => {
+        setSpeaking(on)
+        mic.current?.hold(on)
+      }),
+    []
+  )
+
+  // Escape stops the ship mid-sentence.
+  useEffect(() => {
+    const onKey = (e) => e.key === 'Escape' && hush()
+    addEventListener('keydown', onKey)
+    return () => removeEventListener('keydown', onKey)
+  }, [])
+
+  // New notes from the crew are announced in their own voices, outside quiet hours.
+  const seenNotes = useRef(null)
+  useEffect(() => {
+    const board = crew?.board || []
+    const keys = board.map((n) => n.id || `${n.from}-${n.at}`)
+    if (seenNotes.current === null) {
+      seenNotes.current = new Set(keys)
+      return
+    }
+    for (const [i, n] of board.entries()) {
+      if (seenNotes.current.has(keys[i])) continue
+      seenNotes.current.add(keys[i])
+      if (n.from === 'you' || !voice?.speech?.announce || voice?.quiet) continue
+      const name = crew.agents?.find((a) => a.id === n.from)?.name || n.from
+      say(`${name}: ${n.says}`, n.from)
+    }
+  }, [crew, voice])
 
   const heard = useCallback(
     async (pcm, how) => {
@@ -152,6 +190,7 @@ function VoiceBar({ voice, fail, go }) {
         if (!out.text) return setCaption(null)
         if (out.awake) {
           awakeUntil.current = Date.now() + AWAKE_MS
+          say('Listening.', 'ship')
           return setCaption({ text: `${out.text} — listening`, kind: 'awake' })
         }
         if (!out.heard) return setCaption({ text: out.text, kind: 'ignored' })
@@ -165,16 +204,33 @@ function VoiceBar({ voice, fail, go }) {
     [go]
   )
 
+  const micLock = useRef(null)
   const open = useCallback(async () => {
     if (mic.current) return mic.current
+    // One tab hears you; in a second one the mic stays closed.
+    const release = await claim('ship-mic')
+    if (!release) {
+      const busy = new Error('Another tab of this page is already listening. Close it, or switch Listen off there.')
+      busy.name = 'OtherTab'
+      throw busy
+    }
+    micLock.current = release
     post('voice', { action: 'warm' }).catch(() => {})
-    mic.current = await openMic({ onUtterance: heard, onLevel: (l) => setLevel(l) })
+    try {
+      mic.current = await openMic({ onUtterance: heard, onLevel: (l) => setLevel(l) })
+    } catch (error) {
+      micLock.current = null
+      release()
+      throw error
+    }
     return mic.current
   }, [heard])
 
   const close = () => {
     mic.current?.stop()
     mic.current = null
+    micLock.current?.()
+    micLock.current = null
     setLevel(0)
   }
 
@@ -223,13 +279,31 @@ function VoiceBar({ voice, fail, go }) {
   }, [talk, talking])
 
   // Listening again after a reload, if it was on: the projector's page comes back by itself.
+  // Quietly, if another tab is the one listening.
   useEffect(() => {
-    if (localStorage.getItem('ship-listen') && voice?.installed) toggle()
+    if (localStorage.getItem('ship-listen') && voice?.installed)
+      open().then(
+        () => setListening(true),
+        (error) => error.name === 'OtherTab' && setCaption({ text: 'Another tab is listening.', kind: 'ignored' })
+      )
     return close
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
 
   if (!voice?.installed) return null
+  const voiceButton = voice.voices?.length > 0 && (
+    <Button
+      tone={speaks ? 'violet' : 'ghost'}
+      aria-pressed={speaks}
+      title="The ship and crew speak on this screen (Escape stops them)"
+      onClick={() => {
+        setVoiceOn(!speaks)
+        setSpeaks(!speaks)
+      }}
+    >
+      {speaking ? 'Speaking…' : speaks ? 'Voice on' : 'Voice off'}
+    </Button>
+  )
   const tone = { working: 'text-dim', heard: 'text-text', ignored: 'text-dim line-through decoration-dim/40', awake: 'text-cyan', error: 'text-coral' }
   return (
     <div className="mt-2.5 flex flex-wrap items-center gap-3">
@@ -251,6 +325,7 @@ function VoiceBar({ voice, fail, go }) {
       >
         {talking ? 'Talking…' : 'Hold to talk'}
       </Button>
+      {voiceButton}
       <span aria-hidden="true" className="h-2 w-24 overflow-hidden rounded-full bg-line">
         <span className={`block h-full transition-[width] duration-75 ${talking ? 'bg-amber' : 'bg-cyan'}`} style={{ width: `${Math.round(level * 100)}%` }} />
       </span>

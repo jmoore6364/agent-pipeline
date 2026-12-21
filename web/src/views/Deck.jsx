@@ -5,6 +5,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { post } from '../api.js'
 import { Button, Dot, Empty, Panel, inputClass } from '../ui.jsx'
+import { say } from '../voice.js'
 
 const ACCENT = ['#FFB454', '#5CD6FF', '#7CE3B6', '#B49CFF', '#FF8A6B', '#F2D16B']
 const SKIN = ['#F1C9A5', '#D9A77F', '#B9825C', '#8D5B3E', '#E8B98E']
@@ -350,6 +351,19 @@ function ChatPanel({ crew, agent, fail }) {
   useEffect(() => {
     end.current?.scrollIntoView({ block: 'nearest' })
   }, [chat?.messages?.length, busy])
+  // A new answer is spoken in this crew member's own voice; the ones already there when it opened are not.
+  const heardUpTo = useRef(null)
+  useEffect(() => {
+    if (!chat) return
+    const last = chat.messages?.at(-1)
+    if (heardUpTo.current === null) {
+      heardUpTo.current = last?.at || ''
+      return
+    }
+    if (!last || last.at === heardUpTo.current) return
+    heardUpTo.current = last.at
+    if (last.from === 'agent' && last.text) say(last.text, agent.id)
+  }, [chat, agent.id])
 
   const send = async (event) => {
     event.preventDefault()

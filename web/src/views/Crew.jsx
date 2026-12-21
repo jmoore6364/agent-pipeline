@@ -2,6 +2,7 @@
 import { useEffect, useState } from 'react'
 import { post } from '../api.js'
 import PlanGauge from '../PlanGauge.jsx'
+import Voices from './Voices.jsx'
 import { Button, ConfirmButton, Empty, Field, Panel, Pill, inputClass, usd } from '../ui.jsx'
 
 const LEVEL_NAME = { never: 'Never', ask: 'Ask me', allowed: 'Allowed' }
@@ -426,6 +427,7 @@ export default function Crew({ state, fail, toast }) {
       )}
 
       <Board crew={crew} fail={fail} toast={toast} />
+      <Voices state={state} fail={fail} />
     </div>
   )
 }
