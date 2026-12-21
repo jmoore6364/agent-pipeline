@@ -318,6 +318,66 @@ function Cleanup({ fail, toast }) {
   )
 }
 
+/**
+ * Suggest apps, for a repo whose config lists none: shows the apps found in the
+ * repo and the text for its config, and writes it there when the person agrees.
+ */
+function SuggestApps({ repo, fail, toast }) {
+  const [plan, setPlan] = useState(null)
+  const [busy, setBusy] = useState(false)
+  const look = () => {
+    setBusy(true)
+    post('repos/apps', { repo: repo.name })
+      .then(setPlan, fail)
+      .finally(() => setBusy(false))
+  }
+  const write = () => {
+    setBusy(true)
+    post('repos/apps', { repo: repo.name, write: true })
+      .then((r) => {
+        setPlan(null)
+        toast({ tone: 'mint', title: `Added ${r.apps.join(', ')}`, text: 'Try it and Run main can start it now. Read the comments above it in the config first.' })
+      }, fail)
+      .finally(() => setBusy(false))
+  }
+  if (!plan) {
+    return (
+      <Button onClick={look} disabled={busy}>
+        {busy ? 'Looking…' : 'Suggest apps'}
+      </Button>
+    )
+  }
+  return (
+    <div className="flex w-full flex-col gap-2.5 rounded-md border border-cyan/40 bg-[#0b161c] p-3.5 text-sm">
+      {plan.apps.length ? (
+        <>
+          <span className="font-semibold text-cyan">
+            Found in this {plan.kind} repo: {plan.apps.map((a) => a.name).join(', ')}
+          </span>
+          <pre className="max-h-80 overflow-auto rounded bg-black/40 p-2.5 font-mono text-xs text-dim">{plan.text}</pre>
+          <span className="text-xs text-dim">
+            {plan.canWrite
+              ? 'This replaces the empty apps list in agent-pipeline.config.mjs in your main checkout.'
+              : 'The config has no empty apps list to replace, so copy this into it by hand.'}
+          </span>
+        </>
+      ) : (
+        <span className="text-dim">No app was recognised in this repo. Add its apps list to agent-pipeline.config.mjs by hand.</span>
+      )}
+      <div className="flex gap-2">
+        {plan.canWrite && (
+          <Button tone="cyan" onClick={write} disabled={busy}>
+            {busy ? 'Adding…' : 'Add to config'}
+          </Button>
+        )}
+        <Button onClick={() => setPlan(null)} disabled={busy}>
+          {plan.canWrite ? 'Cancel' : 'Close'}
+        </Button>
+      </div>
+    </div>
+  )
+}
+
 /** The Apps panel: what is running for this repo, Run main, and Clean up. */
 export function AppsPanel({ state, repo, fail, toast }) {
   const previews = (state.previews || []).filter((p) => p.repo === repo.name)
@@ -335,9 +395,10 @@ export function AppsPanel({ state, repo, fail, toast }) {
         <Empty>
           {repo.apps?.length
             ? 'Press Try it on a pull request to run it here, or Run main to run the base branch beside it.'
-            : 'Add an apps list to this repo’s agent-pipeline.config.mjs to try pull requests here.'}
+            : 'Add an apps list to this repo’s agent-pipeline.config.mjs to try pull requests here, or let Suggest apps find them.'}
         </Empty>
       )}
+      {!repo.apps?.length && <SuggestApps repo={repo} fail={fail} toast={toast} />}
       <div className="flex flex-wrap items-center gap-3">
         {repo.apps?.length > 0 && (
           <Button tone="violet" onClick={runMain} disabled={live(previews.find((p) => p.source === 'main'))}>
