@@ -4,7 +4,7 @@
 
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { post } from '../api.js'
-import { Button, Dot, Empty, Panel, Pill, inputClass } from '../ui.jsx'
+import { Button, Dot, Empty, Panel, inputClass } from '../ui.jsx'
 
 const ACCENT = ['#FFB454', '#5CD6FF', '#7CE3B6', '#B49CFF', '#FF8A6B', '#F2D16B']
 const SKIN = ['#F1C9A5', '#D9A77F', '#B9825C', '#8D5B3E', '#E8B98E']
@@ -53,20 +53,34 @@ function Prop({ id, color }) {
   return <circle cx="84" cy="80" r="8" fill={color} />
 }
 
-/** An original portrait, drawn from the agent's id: the same person every time. */
-function Portrait({ agent, size = 96, dim = false }) {
+/** How an agent looks, from its id: the same person every time. */
+function looks(agent) {
   const h = hash(agent.id)
-  const accent = ACCENT[h % ACCENT.length]
   const skin = SKIN[(h >>> 3) % SKIN.length]
-  const hair = HAIR[(h >>> 6) % HAIR.length]
-  const style = (h >>> 9) % 3
   // Darker skin gets lighter features, so every face reads on the dark deck.
   const deep = SKIN.indexOf(skin) >= 2
+  return { accent: ACCENT[h % ACCENT.length], skin, hair: HAIR[(h >>> 6) % HAIR.length], style: (h >>> 9) % 3, deep }
+}
+
+/**
+ * The person, head and shoulders, in a 100 x 100 box (head centred at 50,44, shoulders
+ * to the bottom edge). With legs, the uniform carries on down to y 175, for standing.
+ */
+function Person({ agent, legs = false, prop = true }) {
+  const { accent, skin, hair, style, deep } = looks(agent)
   const feature = deep ? '#F6E7DA' : '#1A1A1A'
   return (
-    <svg viewBox="0 0 100 100" width={size} height={size} aria-hidden="true" className={dim ? 'opacity-90' : ''}>
-      <rect width="100" height="100" rx="14" fill="#16243D" />
-      <circle cx="50" cy="44" r="38" fill={accent} opacity="0.28" />
+    <g>
+      {legs && (
+        <>
+          <path d="M26 96h48l-4 44H30z" fill="#1B2A45" />
+          <rect x="31" y="138" width="15" height="34" rx="3" fill="#152238" />
+          <rect x="54" y="138" width="15" height="34" rx="3" fill="#152238" />
+          <rect x="29" y="168" width="19" height="7" rx="3" fill="#0B1220" />
+          <rect x="52" y="168" width="19" height="7" rx="3" fill="#0B1220" />
+          <rect x="26" y="112" width="48" height="3" fill={accent} opacity="0.7" />
+        </>
+      )}
       {/* Uniform, with the accent as its collar and stripe */}
       <path d="M14 100c2-20 16-30 36-30s34 10 36 30z" fill="#1B2A45" />
       <path d="M38 71l12 12 12-12" fill="none" stroke={accent} strokeWidth="4" strokeLinejoin="round" />
@@ -89,7 +103,18 @@ function Portrait({ agent, size = 96, dim = false }) {
       {/* Headset mic: they are on comms */}
       <path d="M33 44c-1 8 2 13 8 14" fill="none" stroke="#B9C4D6" strokeWidth="1.8" />
       <circle cx="42" cy="58" r="1.8" fill={accent} />
-      <Prop id={agent.id} color={accent} />
+      {prop && <Prop id={agent.id} color={accent} />}
+    </g>
+  )
+}
+
+/** An original portrait: the person on a plate of their colour. */
+function Portrait({ agent, size = 96, dim = false }) {
+  return (
+    <svg viewBox="0 0 100 100" width={size} height={size} aria-hidden="true" className={dim ? 'opacity-90' : ''}>
+      <rect width="100" height="100" rx="14" fill="#16243D" />
+      <circle cx="50" cy="44" r="38" fill={looks(agent).accent} opacity="0.28" />
+      <Person agent={agent} />
     </svg>
   )
 }
@@ -116,32 +141,184 @@ function statusOf(crew, agent) {
 /** The first sentence of the agent's responsibility: its role, in its own file's words. */
 const roleOf = (agent) => (agent.body || '').split('\n').find((l) => l.trim())?.replace(/^[#\-\s]+/, '').slice(0, 110) || ''
 
-function CrewCard({ crew, agent, chosen, onPick }) {
-  const status = STATUS[statusOf(crew, agent)]
-  const last = (crew.board || []).filter((n) => n.from === agent.id).at(-1)
+// ---------------------------------------------------------------- the bridge room
+
+/** Each role's station; crew added later get a numbered one. */
+const STATIONS = { 'crew-lead': 'First officer', steward: 'Operations', 'base-keeper': 'Engineering', 'setup-doctor': 'Systems', triage: 'Science' }
+const SCREEN = { working: '#5CD6FF', answering: '#5CD6FF', waiting: '#FFB454', watch: '#7CE3B6', idle: '#3E5A7E', off: '#1A2740' }
+
+/** The crew lead in the middle, the rest out to either side in turn. */
+function seating(agents) {
+  const lead = agents.filter((a) => a.id === 'crew-lead')
+  const rest = agents.filter((a) => a.id !== 'crew-lead')
+  const row = [...lead]
+  rest.forEach((a, i) => (i % 2 ? row.push(a) : row.unshift(a)))
+  return row
+}
+
+const W = 1000
+const H = 560
+
+/** Where station i of n stands: on an arc round the command chair, smaller towards the back. */
+function placeOf(i, n) {
+  const spread = Math.min(150, 34 * n) // degrees the arc covers
+  const t = n === 1 ? 0.5 : i / (n - 1)
+  const angle = ((-90 - spread / 2 + t * spread) * Math.PI) / 180
+  const x = W / 2 + Math.cos(angle) * 340
+  const y = 455 + Math.sin(angle) * 200
+  return { x, y, scale: 0.62 + ((y - 255) / 200) * 0.3, side: x < W / 2 - 1 ? -1 : 1 }
+}
+
+const clip = (text, n) => (text.length > n ? `${text.slice(0, n - 1)}…` : text)
+
+/**
+ * One station: a chair, a console, and its crew member. On duty they sit at it,
+ * lit by the screen; off duty the chair is empty and they stand beside it.
+ */
+function Station({ agent, status, note, place, chosen, onPick }) {
+  const { accent } = looks(agent)
+  const seated = status !== 'off'
+  const glow = SCREEN[status]
+  const label = STATIONS[agent.id] || 'Station'
+  const say = `${agent.name}, ${label}: ${STATUS[status].text}. Talk to ${agent.name}.`
   return (
-    <button
-      type="button"
-      onClick={() => onPick(agent.id)}
+    <g
+      transform={`translate(${place.x} ${place.y}) scale(${place.scale})`}
+      role="button"
+      tabIndex={0}
+      aria-label={say}
       aria-pressed={chosen}
-      className={`relative flex w-56 flex-col items-center gap-2.5 rounded-[22px_6px_22px_6px] border bg-panel px-4 pt-4 pb-3.5 text-center transition-colors ${
-        chosen ? 'border-cyan' : 'border-line hover:border-edge'
-      }`}
+      onClick={() => onPick(agent.id)}
+      onKeyDown={(e) => (e.key === 'Enter' || e.key === ' ') && (e.preventDefault(), onPick(agent.id))}
+      className="station cursor-pointer outline-none"
     >
-      {last && (
-        <span className="absolute -top-3 right-3 left-3 truncate rounded-lg border border-edge bg-raised px-2.5 py-1 text-left text-[11px] text-dim shadow" title={last.says}>
-          “{last.says}”
-        </span>
+      <title>{say}</title>
+      {/* Floor light: the picked station is ringed */}
+      <ellipse cx="0" cy="62" rx="118" ry="22" fill={chosen ? '#5CD6FF' : accent} opacity={chosen ? 0.35 : 0.1} />
+      {/* Chair back, behind whoever sits in it */}
+      <rect x="-38" y="-78" width="76" height="92" rx="16" fill="#101A2C" stroke={chosen ? '#5CD6FF' : '#24375A'} strokeWidth="3" />
+      <rect x="-30" y="-70" width="60" height="6" rx="3" fill={accent} opacity="0.55" />
+      {seated && (
+        <g transform="translate(-50 -100)">
+          <Person agent={agent} prop={false} />
+        </g>
       )}
-      <Portrait agent={agent} dim={!agent.enabled} />
-      <span className="text-base font-bold tracking-[0.06em]">{agent.name}</span>
-      <span className="flex items-center gap-1.5 font-mono text-[11px] text-dim">
-        <Dot tone={status.tone} pulse={status.pulse} />
-        {status.text}
-      </span>
-      <span className="line-clamp-2 min-h-8 text-xs text-dim">{roleOf(agent)}</span>
-      <Pill tone={agent.trust === 'own' || agent.trust === 'act' ? 'mint' : agent.trust === 'suggest' ? 'amber' : 'plain'}>{TRUST_LABEL[agent.trust] || agent.trust}</Pill>
-    </button>
+      {/* The console, between them and you: its screen lights their face */}
+      <path d="M-92 8h184l-14 52H-78z" fill="#1A2A47" stroke="#2C4470" strokeWidth="2" />
+      <path d="M-84 -4h168l8 12H-92z" fill="#22365A" />
+      <rect x="-60" y="14" width="120" height="30" rx="4" fill="#07101F" />
+      <rect x="-56" y="18" width="112" height="22" rx="3" fill={glow} opacity={status === 'off' ? 0.25 : 0.85} className={status === 'waiting' ? 'blink' : ''} />
+      {(status === 'working' || status === 'answering') && <rect x="-56" y="18" width="18" height="22" fill="#E9F8FF" opacity="0.6" className="screen-scan" />}
+      {seated && <path d="M-50 22h40M-50 28h64M-50 34h28" stroke="#07101F" strokeWidth="2.5" opacity="0.5" />}
+      {[-76, -68, 68, 76].map((x, i) => (
+        <circle key={x} cx={x} cy={i % 2 ? 30 : 22} r="2.6" fill={i === 1 ? accent : status === 'off' ? '#2C4470' : glow} />
+      ))}
+      {/* Off duty: standing beside the station */}
+      {/* Off duty: standing beside the station, on its outer side, so no one stands in front of a neighbour */}
+      {!seated && (
+        <g transform={`translate(${place.side > 0 ? 66 : -161} -120) scale(0.95)`}>
+          <Person agent={agent} legs />
+        </g>
+      )}
+      {/* Name plate */}
+      <text x="0" y="86" textAnchor="middle" className="fill-text text-[19px] font-bold tracking-[0.06em]">
+        {agent.name}
+      </text>
+      <text x="0" y="108" textAnchor="middle" className="fill-dim font-mono text-[14px]">
+        {label.toUpperCase()} · {STATUS[status].text.toLowerCase()}
+      </text>
+      {/* What they last said on the board */}
+      {note && (
+        <g transform={`translate(${seated ? 0 : place.side * 70} ${seated ? -132 : -150})`}>
+          <rect x="-120" y="-22" width="240" height="32" rx="10" fill="#14213A" stroke="#2C4470" strokeWidth="1.5" />
+          <path d="M-8 10l8 10 8-10z" fill="#14213A" />
+          <text x="0" y="0" textAnchor="middle" className="fill-dim text-[14px]">
+            “{clip(note, 30)}”
+          </text>
+        </g>
+      )}
+    </g>
+  )
+}
+
+/** Your chair: in front, facing the crew, with the ship on the screen behind them. */
+function CommandChair() {
+  return (
+    <g transform={`translate(${W / 2} 500)`}>
+      <ellipse cx="0" cy="40" rx="90" ry="16" fill="#FFB454" opacity="0.1" />
+      <rect x="-46" y="-40" width="92" height="74" rx="18" fill="#2A1F10" stroke="#FFB454" strokeWidth="3" />
+      <rect x="-62" y="0" width="22" height="34" rx="8" fill="#22180C" stroke="#7A5A2A" strokeWidth="2" />
+      <rect x="40" y="0" width="22" height="34" rx="8" fill="#22180C" stroke="#7A5A2A" strokeWidth="2" />
+      <text x="0" y="5" textAnchor="middle" className="fill-amber font-mono text-[15px] font-bold tracking-[0.2em]">
+        YOU
+      </text>
+    </g>
+  )
+}
+
+/** The back wall's screen: the ship at a glance, and the way to the Bridge. */
+function Viewscreen({ state }) {
+  const repos = state.repos || []
+  const running = repos.filter((r) => r.runnerPid).length
+  const waiting = repos.reduce((n, r) => n + (r.approvals || []).length, 0)
+  return (
+    <a href="#bridge" aria-label="Open the Bridge">
+      <g transform={`translate(${W / 2 - 230} 26)`}>
+        <rect width="460" height="132" rx="14" fill="#07101F" stroke="#2C4470" strokeWidth="3" />
+        <rect x="10" y="10" width="440" height="112" rx="8" fill="#0B1A30" />
+        {[...Array(18)].map((_, i) => (
+          <circle key={i} cx={20 + ((i * 97) % 420)} cy={18 + ((i * 53) % 96)} r={i % 4 ? 1.1 : 1.8} fill="#CFE6FF" opacity="0.6" />
+        ))}
+        <text x="230" y="52" textAnchor="middle" className="fill-cyan font-mono text-[15px] tracking-[0.3em]">
+          ALL SYSTEMS
+        </text>
+        <text x="230" y="86" textAnchor="middle" className="fill-text font-mono text-[22px] font-bold">
+          {repos.length} systems · {running} running
+        </text>
+        <text x="230" y="110" textAnchor="middle" className={`font-mono text-[14px] ${waiting ? 'fill-amber' : 'fill-dim'}`}>
+          {waiting ? `${waiting} pull ${waiting === 1 ? 'request needs' : 'requests need'} you` : 'nothing waiting on you'}
+        </text>
+      </g>
+    </a>
+  )
+}
+
+/** The crew at their stations, round your chair. */
+function BridgeRoom({ state, crew, agents, picked, onPick }) {
+  const row = seating(agents)
+  const placed = row.map((agent, i) => ({ agent, place: placeOf(i, row.length) }))
+  // Further back is drawn first, so nearer stations stand in front of it.
+  placed.sort((a, b) => a.place.y - b.place.y)
+  return (
+    <svg viewBox={`0 0 ${W} ${H}`} className="block h-auto w-full" role="group" aria-label="The crew at their stations">
+      <defs>
+        <linearGradient id="deck-floor" x1="0" y1="0" x2="0" y2="1">
+          <stop offset="0" stopColor="#0C1526" />
+          <stop offset="1" stopColor="#101C33" />
+        </linearGradient>
+      </defs>
+      {/* Back wall and floor */}
+      <rect width={W} height="190" fill="#0A1222" />
+      <path d={`M0 190H${W}V${H}H0z`} fill="url(#deck-floor)" />
+      <path d={`M0 190H${W}`} stroke="#24375A" strokeWidth="3" />
+      {[120, 260, 740, 880].map((x) => (
+        <rect key={x} x={x - 3} y="30" width="6" height="150" rx="3" fill="#1A2A47" />
+      ))}
+      <ellipse cx={W / 2} cy="470" rx="420" ry="150" fill="none" stroke="#24375A" strokeWidth="2" strokeDasharray="6 10" />
+      <Viewscreen state={state} />
+      {placed.map(({ agent, place }) => (
+        <Station
+          key={agent.id}
+          agent={agent}
+          status={statusOf(crew, agent)}
+          note={(crew.board || []).filter((n) => n.from === agent.id).at(-1)?.says || ''}
+          place={place}
+          chosen={agent.id === picked}
+          onPick={onPick}
+        />
+      ))}
+      <CommandChair />
+    </svg>
   )
 }
 
@@ -274,12 +451,8 @@ export default function Deck({ state, fail }) {
         </p>
       )}
       <div className="flex flex-wrap items-start gap-5">
-        <Panel title="Crew" aside={`${agents.length} aboard · pick one to talk`} corner="rounded-[28px_6px_6px_6px]" className="flex-[3] basis-[520px]">
-          <div className="flex flex-wrap gap-x-4 gap-y-7 pt-3">
-            {agents.map((a) => (
-              <CrewCard key={a.id} crew={crew} agent={a} chosen={a.id === picked} onPick={setPicked} />
-            ))}
-          </div>
+        <Panel title="Stations" aside={`${agents.length} aboard · on duty sit at their consoles · pick one to talk`} corner="rounded-[28px_6px_6px_6px]" className="flex-[3] basis-[620px] overflow-hidden">
+          <BridgeRoom state={state} crew={crew} agents={agents} picked={picked} onPick={setPicked} />
         </Panel>
         {agent ? (
           <ChatPanel key={agent.id} crew={crew} agent={agent} fail={fail} />

@@ -117,11 +117,40 @@ button:disabled {
   animation: spin-slow 14s linear infinite;
 }
 
+/* The Deck: a console screen waiting for you blinks; a busy one has a line sweeping across. */
+@keyframes blink {
+  50% {
+    opacity: 0.35;
+  }
+}
+@keyframes screen-scan {
+  from {
+    transform: translateX(0);
+  }
+  to {
+    transform: translateX(94px);
+  }
+}
+.blink {
+  animation: blink 1.4s steps(1) infinite;
+}
+.screen-scan {
+  animation: screen-scan 1.6s ease-in-out infinite alternate;
+}
+.station:focus-visible > rect:first-of-type {
+  stroke: #5ccbff;
+}
+.station:hover > ellipse:first-of-type {
+  opacity: 0.3;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .pulse-dot,
   .sweep,
   .scan,
-  .spin-slow {
+  .spin-slow,
+  .blink,
+  .screen-scan {
     animation: none;
   }
 }
