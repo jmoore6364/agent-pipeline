@@ -230,7 +230,8 @@ function VoiceBar({ voice, crew, fail, go, big = false }) {
     for (const [i, n] of board.entries()) {
       if (seenNotes.current.has(keys[i])) continue
       seenNotes.current.add(keys[i])
-      if (n.from === 'you' || !voice?.speech?.announce || voice?.quiet) continue
+      // Notes made while answering a chat were already heard as the answer.
+      if (n.from === 'you' || n.inChat || !voice?.speech?.announce || voice?.quiet) continue
       const name = crew.agents?.find((a) => a.id === n.from)?.name || n.from
       say(`${name}: ${n.says}`, n.from)
     }

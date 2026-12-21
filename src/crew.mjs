@@ -299,7 +299,7 @@ const saveBoard = (notes) => writeJson(BOARD_FILE, notes.slice(-500))
  * Posts a note. A capped agent, a thread past its replies, or an exact repeat of
  * an open note is refused with the reason.
  */
-export function postNote({ from, to = 'you', kind = 'finding', repo = '', says, evidence = [], re = null }, now = Date.now()) {
+export function postNote({ from, to = 'you', kind = 'finding', repo = '', says, evidence = [], re = null, inChat = false }, now = Date.now()) {
   const text = String(says || '').trim().slice(0, 1200)
   if (!text) throw new Error('A note needs something to say.')
   const notes = board(now)
@@ -331,7 +331,9 @@ export function postNote({ from, to = 'you', kind = 'finding', repo = '', says, 
     says: text,
     evidence: list(evidence).slice(0, 8).map((e) => e.slice(0, 300)),
     thread,
-    status: 'open'
+    status: 'open',
+    // Posted while answering you in chat: the answer already said it, so it is not read out again.
+    ...(inChat ? { inChat: true } : {})
   }
   notes.push(note)
   saveBoard(notes)
@@ -715,7 +717,7 @@ async function wake(id, { reason = 'you asked it to run', dryRun = false, hooks 
 }
 
 /** Checks each action against the agent's permissions and does, queues or refuses it. */
-export async function carryOut(agent, actions, askers = [], hooks = {}) {
+export async function carryOut(agent, actions, askers = [], hooks = {}, { inChat = false } = {}) {
   const results = []
   for (const raw of actions) {
     const a = { ...raw, agent: agent.id, agentName: agent.name }
@@ -726,14 +728,14 @@ export async function carryOut(agent, actions, askers = [], hooks = {}) {
       }
       const level = levelFor(agent, a.type, askers)
       if (a.type === 'note') {
-        const note = postNote({ from: agent.id, to: a.to || 'you', kind: a.kind, repo: a.repo, says: a.says || a.body, evidence: a.evidence, re: a.re })
+        const note = postNote({ from: agent.id, to: a.to || 'you', kind: a.kind, repo: a.repo, says: a.says || a.body, evidence: a.evidence, re: a.re, inChat })
         track(agent.id, 'notes')
         results.push({ outcome: 'posted', text: `Note for ${note.to}: ${note.says.slice(0, 140)}` })
       } else if (level === 'never') {
         track(agent.id, 'refused')
         results.push({ outcome: 'refused', text })
       } else if (level === 'watch') {
-        postNote({ from: agent.id, to: 'you', kind: 'finding', repo: a.repo, says: `Would have: ${text}${a.why ? `. Why: ${a.why}` : ''}`.slice(0, 1200) })
+        postNote({ from: agent.id, to: 'you', kind: 'finding', repo: a.repo, says: `Would have: ${text}${a.why ? `. Why: ${a.why}` : ''}`.slice(0, 1200), inChat })
         results.push({ outcome: 'noted', text })
       } else if (level === 'ask') {
         const all = pending()
@@ -968,7 +970,7 @@ export async function chatAgent(id, text, hooks = {}) {
     saveState(st)
     if (parsed.is_error || !parsed.structured_output) throw new Error(`${agent.name} could not answer: ${String(parsed.result || parsed.subtype).slice(0, 300)}`)
     const out = parsed.structured_output
-    const results = await carryOut(agent, out.actions || [], [], hooks)
+    const results = await carryOut(agent, out.actions || [], [], hooks, { inChat: true })
     const done = chatOf(id)
     done.messages.push({ from: 'agent', text: String(out.reply || '').slice(0, 4000), at: new Date().toISOString(), costUsd, results: results.map((r) => ({ outcome: r.outcome, text: r.text })) })
     done.busy = null
