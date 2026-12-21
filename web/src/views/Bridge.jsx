@@ -280,7 +280,7 @@ export default function Bridge({ state, repo, fail, toast }) {
 
       <CrewNotes state={state} fail={fail} />
 
-      {(repo.apps?.length > 0 || state.previews?.some((p) => p.repo === repo.name)) && <AppsPanel state={state} repo={repo} fail={fail} toast={toast} />}
+      <AppsPanel state={state} repo={repo} fail={fail} toast={toast} />
 
       <div className="flex flex-wrap items-stretch gap-5">
         <Panel

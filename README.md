@@ -131,7 +131,7 @@ agent-pipeline status             repos, runners and today's usage
 
 Without `npm link`, use `node C:\Projects\agent-pipeline\bin\agent-pipeline.mjs` in place of `agent-pipeline`.
 
-In the UI you queue stories, start and stop the runner for each repo, watch each story move through its stages, see usage graphs, read past runs (plans, reviews, check logs), chat with an agent, and change the limits. **+ Add repository** in the sidebar adds a repo from a folder on this machine, or clones one from GitHub: pick one of your repos (or type `owner/name` or its URL), choose the folder (Browse… opens the Windows folder picker), and it is cloned, registered, given a starter config for its stack, and its pipeline labels are created. It updates live and can show system notifications when a batch merges, a story is blocked or the runner stops.
+In the UI you queue stories, start and stop the runner for each repo, watch each story move through its stages, see usage graphs, read past runs (plans, reviews, check logs), chat with an agent, and change the limits. **+ Add repository** in the sidebar adds a repo from a folder on this machine, or clones one from GitHub: pick one of your repos (or type `owner/name` or its URL), choose the folder (Browse… opens the Windows folder picker), and it is cloned, registered, given a starter config for its stack (Go, Node, .NET with or without Aspire, Rust or Python, and Node packages a folder or two down, like `web/app`), and its pipeline labels are created. It updates live and can show system notifications when a batch merges, a story is blocked or the runner stops.
 
 The UI is a React app in `web/`. Build it once with `npm run build:ui`; until it is built, and always at `/classic`, the server shows the older single-file page.
 
@@ -256,7 +256,7 @@ Not covered yet: previews, chat, Dependabot's checks and the release gate still 
 
 ### Previews: try a pull request before you merge it
 
-List the repo's apps in its config, and each pull request on the Bridge gets a **Try it** button:
+List the repo's apps in its config, and each pull request on the Bridge gets a **Try it** button. A repo whose config lists none gets **Suggest apps** in its Apps panel instead: it shows the apps it finds in the repo (the same detection as the starter config) and the text for the config, and puts it in place of the empty `apps: []` when you press **Add to config**. Read what it wrote: an Aspire AppHost's own containers may keep your local data, and the comment above it says what to do about that.
 
 ```js
 apps: [{

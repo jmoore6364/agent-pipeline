@@ -2,7 +2,7 @@
 // repos, and helpers for running commands and talking to GitHub.
 
 import { spawn, spawnSync } from 'node:child_process'
-import { appendFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { pathToFileURL } from 'node:url'
@@ -316,12 +316,19 @@ export function takeSlot() {
 // ---------------------------------------------------------------- repos
 
 /**
- * Guesses setup, checks and agent commands from what is in the repo: Go,
- * Node (npm, pnpm or yarn, using only the scripts package.json has), Rust or
- * Python. With nothing recognised the checks are left empty, and the runner
- * will not start until a person fills them in.
+ * Guesses setup, checks, agent commands and apps from what is in the repo: Go,
+ * Node (npm, pnpm or yarn, using only the scripts package.json has), .NET
+ * (a solution, with Aspire or ASP.NET apps), Rust or Python. A .NET repo, or one
+ * with nothing recognised at its root, also gets the Node packages one or two
+ * folders down (web/app, client). With nothing recognised the checks are left
+ * empty, and the runner will not start until a person fills them in.
+ * `notes` are comment lines the starter config puts above the apps.
  */
 export function detectStack(dir) {
+  return { notes: [], apps: [], ...rootStack(dir) }
+}
+
+function rootStack(dir) {
   const has = (f) => existsSync(path.join(dir, f))
   if (has('go.mod')) {
     return {
@@ -338,46 +345,9 @@ export function detectStack(dir) {
       apps: has('main.go') ? [{ name: 'App', run: 'go run .' }] : []
     }
   }
-  if (has('package.json')) {
-    const scripts = readJson(path.join(dir, 'package.json'), {}).scripts || {}
-    const pm = has('pnpm-lock.yaml') ? 'pnpm' : has('yarn.lock') ? 'yarn' : 'npm'
-    const setup =
-      pm === 'pnpm' ? 'pnpm install --frozen-lockfile'
-        : pm === 'yarn' ? 'yarn install --frozen-lockfile'
-          : has('package-lock.json') || has('npm-shrinkwrap.json') ? 'npm ci --no-audit --no-fund'
-            : 'npm install --no-audit --no-fund'
-    const run = (s) => (pm === 'npm' ? (s === 'test' ? 'npm test' : `npm run ${s}`) : `${pm} ${s}`)
-    const checks = []
-    if (scripts.lint) checks.push({ name: 'Lint', run: run('lint'), skipIfFailingOnBase: true })
-    if (scripts.typecheck) checks.push({ name: 'Types', run: run('typecheck') })
-    if (scripts.build) checks.push({ name: 'Build', run: run('build') })
-    if (scripts.test && !/no test specified/.test(scripts.test)) {
-      checks.push({ name: 'Tests', run: run('test'), ...(scripts.build ? { needs: 'Build' } : {}), retries: 1 })
-    }
-    const pkg = readJson(path.join(dir, 'package.json'), {})
-    const deps = { ...pkg.dependencies, ...pkg.devDependencies }
-    // `--` passes the port on through npm; pnpm and yarn pass it as it is.
-    const pass = pm === 'npm' ? ' --' : ''
-    const apps = deps.expo
-      ? [{ name: 'App', kind: 'expo', run: 'npx expo start --port {port} --lan' }]
-      : scripts.dev && /\bnext\b/.test(scripts.dev)
-        ? [{ name: 'Web', run: `${run('dev')}${pass} -p {port} -H {host}`, ready: 'Ready in' }]
-        : scripts.dev && /\bvite\b/.test(scripts.dev)
-          ? [{ name: 'Web', run: `${run('dev')}${pass} --port {port} --strictPort --host {host}` }]
-          : scripts.dev
-            ? [{ name: 'Web', run: run('dev') }]
-            : scripts.start
-              ? [{ name: 'Web', run: run('start') }]
-              : []
-    return {
-      kind: `Node (${pm})`,
-      setup: [setup],
-      checks,
-      agentCommands: ['lint', 'typecheck', 'test'].filter((s) => scripts[s]).map((s) => `${run(s)}*`),
-      rules: [],
-      apps
-    }
-  }
+  if (has('package.json')) return nodeStack(dir, '')
+  const dotnet = dotnetStack(dir)
+  if (dotnet) return withNestedNode(dir, dotnet, { apps: !dotnet.aspire })
   if (has('Cargo.toml')) {
     return {
       kind: 'Rust',
@@ -399,18 +369,274 @@ export function detectStack(dir) {
       rules: []
     }
   }
-  return { kind: null, setup: [], checks: [], agentCommands: [], rules: [], apps: [] }
+  return withNestedNode(dir, { kind: null, setup: [], checks: [], agentCommands: [], rules: [], apps: [] }, { apps: true })
+}
+
+/**
+ * The Node package in `sub` ('' for the repo's root). A package below the root
+ * gets its commands pointed at its folder, and its checks and app named after it.
+ */
+function nodeStack(dir, sub) {
+  const pkgDir = path.join(dir, sub)
+  const has = (f) => existsSync(path.join(pkgDir, f))
+  const pkg = readJson(path.join(pkgDir, 'package.json'), {})
+  const scripts = pkg.scripts || {}
+  const pm = has('pnpm-lock.yaml') ? 'pnpm' : has('yarn.lock') ? 'yarn' : 'npm'
+  // How each package manager is pointed at another folder.
+  const at = !sub ? pm : pm === 'pnpm' ? `pnpm -C ${sub}` : pm === 'yarn' ? `yarn --cwd ${sub}` : `npm --prefix ${sub}`
+  const setup =
+    pm === 'pnpm' ? `${at} install --frozen-lockfile`
+      : pm === 'yarn' ? `${at} install --frozen-lockfile`
+        : has('package-lock.json') || has('npm-shrinkwrap.json') ? `${at} ci --no-audit --no-fund`
+          : `${at} install --no-audit --no-fund`
+  const run = (s) => (pm === 'npm' ? (s === 'test' ? `${at} test` : `${at} run ${s}`) : `${at} ${s}`)
+  // Apps run in their own folder (`cwd`), so they need no prefix.
+  const runHere = (s) => (pm === 'npm' ? `npm run ${s}` : `${pm} ${s}`)
+  const label = sub ? `${path.basename(sub)} ` : ''
+  const checks = []
+  if (scripts.lint) checks.push({ name: `${label}Lint`, run: run('lint'), skipIfFailingOnBase: true })
+  if (scripts.typecheck) checks.push({ name: `${label}Types`, run: run('typecheck') })
+  if (scripts.build) checks.push({ name: `${label}Build`, run: run('build') })
+  if (scripts.test && !/no test specified/.test(scripts.test)) {
+    checks.push({ name: `${label}Tests`, run: run('test'), ...(scripts.build ? { needs: `${label}Build` } : {}), retries: 1 })
+  }
+  const deps = { ...pkg.dependencies, ...pkg.devDependencies }
+  // `--` passes the port on through npm; pnpm and yarn pass it as it is.
+  const pass = pm === 'npm' ? ' --' : ''
+  const app = deps.expo
+    ? { name: 'App', kind: 'expo', run: 'npx expo start --port {port} --lan' }
+    : scripts.dev && /\bnext\b/.test(scripts.dev)
+      ? { name: 'Web', run: `${runHere('dev')}${pass} -p {port} -H {host}`, ready: 'Ready in' }
+      : scripts.dev && /\bvite\b/.test(scripts.dev)
+        ? { name: 'Web', run: `${runHere('dev')}${pass} --port {port} --strictPort --host {host}` }
+        : scripts.dev
+          ? { name: 'Web', run: runHere('dev') }
+          : scripts.start
+            ? { name: 'Web', run: runHere('start') }
+            : null
+  return {
+    kind: `Node (${pm})`,
+    setup: [setup],
+    checks,
+    agentCommands: ['lint', 'typecheck', 'test'].filter((s) => scripts[s]).map((s) => `${run(s)}*`),
+    rules: [],
+    apps: app ? [sub ? { ...app, name: path.basename(sub), cwd: sub } : app] : []
+  }
+}
+
+const SKIP_DIRS = new Set(['node_modules', '.git', 'bin', 'obj', 'dist', 'build', 'vendor', 'packages', '.next', 'coverage'])
+
+/** Folders one or two levels down that hold a package.json, nearest first. */
+function nestedNodePackages(dir) {
+  const found = []
+  const look = (rel, depth) => {
+    let entries
+    try {
+      entries = readdirSync(path.join(dir, rel), { withFileTypes: true })
+    } catch {
+      return
+    }
+    for (const e of entries) {
+      if (!e.isDirectory() || e.name.startsWith('.') || SKIP_DIRS.has(e.name)) continue
+      const sub = rel ? `${rel}/${e.name}` : e.name
+      if (existsSync(path.join(dir, sub, 'package.json'))) found.push(sub)
+      else if (depth < 2) look(sub, depth + 1)
+    }
+  }
+  look('', 1)
+  return found.slice(0, 4)
+}
+
+/** Adds the Node packages below the root to a stack, and their apps when `apps` is true. */
+function withNestedNode(dir, base, { apps }) {
+  const subs = nestedNodePackages(dir)
+  if (!subs.length) return base
+  const parts = subs.map((sub) => nodeStack(dir, sub))
+  const where = subs.join(', ')
+  return {
+    ...base,
+    kind: base.kind ? `${base.kind} + ${parts[0].kind} in ${where}` : `${parts[0].kind} in ${where}`,
+    setup: [...base.setup, ...parts.flatMap((p) => p.setup)],
+    checks: [...base.checks, ...parts.flatMap((p) => p.checks)],
+    agentCommands: [...base.agentCommands, ...parts.flatMap((p) => p.agentCommands)],
+    apps: [...(base.apps || []), ...(apps ? parts.flatMap((p) => p.apps) : [])]
+  }
+}
+
+/** The .csproj files up to three folders down, as paths from the repo's root. */
+function csprojFiles(dir) {
+  const found = []
+  const look = (rel, depth) => {
+    let entries
+    try {
+      entries = readdirSync(path.join(dir, rel), { withFileTypes: true })
+    } catch {
+      return
+    }
+    for (const e of entries) {
+      const sub = rel ? path.join(rel, e.name) : e.name
+      if (e.isFile() && e.name.endsWith('.csproj')) found.push(sub)
+      else if (e.isDirectory() && depth < 3 && !e.name.startsWith('.') && !SKIP_DIRS.has(e.name)) look(sub, depth + 1)
+    }
+  }
+  look('', 0)
+  return found.sort()
+}
+
+/**
+ * A .NET repo: a solution (or a project) at the root. An Aspire AppHost becomes the
+ * one app, opening its dashboard; without one, each ASP.NET project is an app.
+ */
+function dotnetStack(dir) {
+  let root
+  try {
+    root = readdirSync(dir)
+  } catch {
+    return null
+  }
+  const sln = root.find((f) => /\.slnx$/i.test(f)) || root.find((f) => /\.sln$/i.test(f))
+  if (!sln && !root.some((f) => f.endsWith('.csproj'))) return null
+  const projects = csprojFiles(dir).map((rel) => ({ rel, text: readText(path.join(dir, rel)) }))
+  const isTest = (p) => /Microsoft\.NET\.Test\.Sdk|<IsTestProject>\s*true|xunit|NUnit|MSTest|TUnit/i.test(p.text)
+  const isAppHost = (p) => /Aspire\.AppHost\.Sdk|<IsAspireHost>\s*true|Aspire\.Hosting\.AppHost/i.test(p.text)
+  const isWeb = (p) => /Sdk="Microsoft\.NET\.Sdk\.Web"/i.test(p.text) && !isTest(p)
+  // On .NET 10 and later, global.json can switch `dotnet test` to Microsoft.Testing.Platform, which takes --solution.
+  const mtp = /Microsoft\.Testing\.Platform/.test(readText(path.join(dir, 'global.json')))
+  const target = sln || ''
+  const checks = [{ name: 'Build', run: `dotnet build${target ? ` ${target}` : ''} --nologo` }]
+  if (projects.some(isTest)) {
+    checks.push({ name: 'Tests', run: `dotnet test${target ? (mtp ? ` --solution ${target}` : ` ${target}`) : ''} --no-build`, needs: 'Build', retries: 1 })
+  }
+  const slash = (rel) => rel.split(path.sep).join('/')
+  const appHost = projects.find(isAppHost)
+  const notes = []
+  let apps
+  if (appHost) {
+    const exe = builtExe(dir, appHost)
+    notes.push(
+      'An Aspire AppHost starts everything; the preview opens its dashboard, which links to each',
+      'service. Its containers are the AppHost\'s own: if they keep data volumes or a persistent',
+      'lifetime, a preview shares your local data. Give previews their own (an env var the AppHost',
+      'reads) before you try pull requests here.',
+      ...(exe ? ['The built AppHost is run: on .NET 11, `dotnet run` goes through `aspire run`, which', 'uses the launch profile\'s fixed ports.'] : [])
+    )
+    apps = [
+      {
+        name: path.basename(appHost.rel, '.csproj'),
+        run: exe ? `dotnet build ${slash(appHost.rel)} --nologo -v q && ${exe}` : `dotnet run --project ${slash(appHost.rel)} --no-launch-profile`,
+        ready: 'Distributed application started',
+        env: {
+          ASPNETCORE_URLS: '{url}',
+          DOTNET_ENVIRONMENT: 'Development',
+          ASPNETCORE_ENVIRONMENT: 'Development',
+          ASPIRE_ALLOW_UNSECURED_TRANSPORT: 'true',
+          ASPIRE_DASHBOARD_UNSECURED_ALLOW_ANONYMOUS: 'true',
+          ASPIRE_DASHBOARD_OTLP_ENDPOINT_URL: 'http://127.0.0.1:0',
+          ASPIRE_RESOURCE_SERVICE_ENDPOINT_URL: 'http://127.0.0.1:0'
+        }
+      }
+    ]
+  } else {
+    apps = projects.filter(isWeb).slice(0, 3).map((p) => ({
+      name: path.basename(p.rel, '.csproj'),
+      run: `dotnet run --project ${slash(p.rel)} --no-launch-profile --urls {url}`,
+      env: { ASPNETCORE_ENVIRONMENT: 'Development' }
+    }))
+  }
+  return {
+    kind: appHost ? '.NET (Aspire)' : '.NET',
+    aspire: Boolean(appHost),
+    setup: [`dotnet restore${target ? ` ${target}` : ''}`],
+    checks,
+    agentCommands: ['dotnet build*', 'dotnet test*', 'dotnet format*'],
+    rules: [],
+    apps,
+    notes
+  }
+}
+
+/** Where `dotnet build` puts a project's program, or null when its target framework is not plain to see. */
+function builtExe(dir, project) {
+  const props = readText(path.join(dir, 'Directory.Build.props'))
+  const tfm = (project.text.match(/<TargetFramework>([^<;]+)<\/TargetFramework>/) || props.match(/<TargetFramework>([^<;]+)<\/TargetFramework>/) || [])[1]
+  if (!tfm) return null
+  const name = (project.text.match(/<AssemblyName>([^<]+)<\/AssemblyName>/) || [])[1] || path.basename(project.rel, '.csproj')
+  const out = path.join(path.dirname(project.rel), 'bin', 'Debug', tfm.trim(), isWindows ? `${name}.exe` : name)
+  return isWindows ? out : `./${out}`
+}
+
+function readText(file) {
+  try {
+    return readFileSync(file, 'utf8')
+  } catch {
+    return ''
+  }
+}
+
+const str = (v) => `'${String(v).replace(/\\/g, '\\\\').replace(/'/g, "\\'")}'`
+const list = (a) => (a.length ? `[${a.map(str).join(', ')}]` : '[]')
+const key = (k) => (/^[A-Za-z_$][\w$]*$/.test(k) ? k : str(k))
+
+/** A value as JavaScript source, objects on one line. */
+function js(v) {
+  if (typeof v === 'string') return str(v)
+  if (Array.isArray(v)) return list(v)
+  if (v && typeof v === 'object') return `{ ${Object.entries(v).map(([k, x]) => `${key(k)}: ${js(x)}`).join(', ')} }`
+  return String(v)
+}
+
+/** One check or app, on one line; an app's env gets a line for each value. */
+function entry(c) {
+  const flat = Object.entries(c).filter(([k, v]) => !(k === 'env' && v && typeof v === 'object'))
+  const env = c.env && typeof c.env === 'object' ? Object.entries(c.env) : []
+  if (!env.length) return `    { ${flat.map(([k, v]) => `${k}: ${js(v)}`).join(', ')} }`
+  return [
+    '    {',
+    ...flat.map(([k, v]) => `      ${k}: ${js(v)},`),
+    '      env: {',
+    env.map(([k, v]) => `        ${key(k)}: ${js(v)}`).join(',\n'),
+    '      }',
+    '    }'
+  ].join('\n')
+}
+
+/** The `apps: [...]` entry of a config, with the stack's notes as comments above it. */
+function appsBlock(s) {
+  const notes = (s.notes || []).map((line) => `  // ${line}\n`).join('')
+  return `${notes}  apps: ${s.apps.length ? `[\n${s.apps.map(entry).join(',\n')}\n  ]` : '[]'}`
+}
+
+/**
+ * The apps detected in a repo, and the text that would go into its config, for
+ * the Apps panel's Suggest apps. `canWrite` says whether its config still has the
+ * starter's empty `apps: []` for it to fill.
+ */
+export function appsSuggestion(dir) {
+  const s = detectStack(dir)
+  const file = path.join(dir, CONFIG_NAME)
+  const config = readText(file)
+  return { kind: s.kind, apps: s.apps, text: appsBlock(s).replace(/^ {2}/gm, ''), canWrite: Boolean(s.apps.length) && EMPTY_APPS.test(config) }
+}
+
+const EMPTY_APPS = /^[ \t]*apps:[ \t]*\[[ \t]*\][ \t]*,?[ \t]*$/m
+
+/** Puts the detected apps into a config whose apps list is still empty. */
+export function addAppsToConfig(dir) {
+  const s = detectStack(dir)
+  if (!s.apps.length) throw new Error('No apps were recognised in this repo. Add them to its config by hand.')
+  const file = path.join(dir, CONFIG_NAME)
+  const config = readText(file)
+  if (!EMPTY_APPS.test(config)) throw new Error(`${CONFIG_NAME} has no empty apps list to fill. Add the apps by hand.`)
+  const eol = config.includes('\r\n') ? '\r\n' : '\n'
+  const comma = /apps:[ \t]*\[[ \t]*\][ \t]*,/.test(config) ? ',' : ''
+  writeFileSync(file, config.replace(EMPTY_APPS, () => (appsBlock(s) + comma).replace(/\r?\n/g, eol)))
+  return { apps: s.apps.map((a) => a.name) }
 }
 
 /** What `agent-pipeline init` (and the UI's Add repository) writes into a repo. */
 export function starterConfig(dir) {
   const s = detectStack(dir)
-  const str = (v) => `'${String(v).replace(/\\/g, '\\\\').replace(/'/g, "\\'")}'`
-  const list = (a) => (a.length ? `[${a.map(str).join(', ')}]` : '[]')
-  const check = (c) =>
-    '    { ' +
-    Object.entries(c).map(([k, v]) => `${k}: ${typeof v === 'string' ? str(v) : v}`).join(', ') +
-    ' }'
+  const check = entry
   const checks = s.checks.length
     ? `[\n${s.checks.map(check).join(',\n')}\n  ]`
     : `[\n    // Nothing recognised in this repo. Add the commands that prove a change\n    // works; the runner will not start while this list is empty.\n    // { name: 'Tests', run: 'make test' }\n  ]`
@@ -530,7 +756,7 @@ export default {
   //                  is QEMU's monitor and the UI can show its screen and type into it
   // To have previews and Clean up drop scratch databases, add scratchDatabases:
   // { of(env) => name, list({ env, repoDir }) => names, drop({ env, repoDir }, name) }.
-  apps: ${s.apps.length ? `[\n${s.apps.map(check).join(',\n')}\n  ]` : '[]'}
+${appsBlock(s)}
 }
 `
   return { kind: s.kind, text }

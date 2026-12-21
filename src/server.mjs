@@ -39,7 +39,7 @@ import {
   CONFIG_NAME, HELD_LABEL, HOME, LABEL, PIPELINE_BRANCH, addRepo, storyCriteria, ensureLabels, ensureLabelsAsync, ghAsync, isWindows, killTree, runAsync,
   loadRepoConfig, mergePr, pidAlive, readJson, removeRepo, repoPaths, repos, run, runnerPid, saveSettings, setLabel, settings, spentToday, subIssueCounts,
   spawnUnlinked, starterConfig, subIssueCountsArgs, swapLabel, tail, taskListRefs, writeJson,
-  baseBranchAsync, baseSetting, remoteBranches, setRepoBase
+  baseBranchAsync, baseSetting, remoteBranches, setRepoBase, addAppsToConfig, appsSuggestion
 } from './core.mjs'
 
 const HERE = path.dirname(fileURLToPath(import.meta.url))
@@ -1507,6 +1507,17 @@ async function handle(method, url, body) {
       setRepoBase(repo.name, body.branch)
       pushState()
       return { base: baseSetting(repo.name, await loadRepoConfig(repo.path)) }
+    }
+    case 'POST /api/repos/apps': {
+      // Suggest apps: what detection finds in the repo, and with write, put into its config.
+      const repo = findRepo(body.repo)
+      if (!body.write) return appsSuggestion(repo.path)
+      const added = addAppsToConfig(repo.path)
+      // Read the config again now, so Try it and Run main show up at once.
+      const cfg = await loadRepoConfig(repo.path)
+      appsCache.set(repo.name, { at: Date.now(), apps: appsOf(cfg).map((a) => ({ name: a.name, kind: a.kind, phone: a.phone })), error: '', loading: false })
+      pushState()
+      return added
     }
     case 'POST /api/repos/remove':
       if (runnerPid(body.repo)) throw new Error('Stop the runner first.')
