@@ -381,6 +381,19 @@ agent what it would do and carries out nothing.
     agent-pipeline crew run steward --dry-run
     agent-pipeline crew board
 
+## Comms and voice
+
+The comms bar along the bottom of every screen runs the ship by talking to it (press `/` to type). Plain commands answer at once: "show peach", "open the bridge", "start the runner on dojo", "stop the coin-op runner", "merge dojo 809", "queue peach 12", "try coin-op 64". Anything else goes to the first officer (the crew lead's name, on a quick model), which sees a summary of every system and answers in a sentence or two, running commands when you ask for something. Commands run through the same routes as the buttons, with your authority. Anything that cannot be undone (stopping a runner, merging, sending back, switching the crew or the model) is read back and waits for "confirm" or "cancel".
+
+Voice is optional and stays on this computer: a local [faster-whisper](https://github.com/SYSTRAN/faster-whisper) model turns speech into text. To set it up (an NVIDIA GPU makes it answer in well under a second; the CPU takes many seconds):
+
+```sh
+python -m venv ~/.agent-pipeline/voice/venv
+~/.agent-pipeline/voice/venv/Scripts/python -m pip install faster-whisper nvidia-cublas-cu12 "nvidia-cudnn-cu12>=9,<10"
+```
+
+(`venv/bin/python` outside Windows; leave out the two NVIDIA packages without an NVIDIA GPU.) The model, about 1.5 GB, downloads the first time you speak. Then the comms bar shows **Listen**, which acts on what starts with "Computer" or "Captain to bridge" (saying just the wake words makes it take the next thing you say), and **Hold to talk** (or hold the `` ` `` key), which acts on anything said while held. What it heard is shown as a caption.
+
 ## Auto-merge with a warning
 
 `autoMerge: 'low'` and `autoMerge: true` merge the moment checks pass, as above. The

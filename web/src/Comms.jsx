@@ -1,7 +1,8 @@
 // Ship's comms: talk to the ship from any screen. Typed now; the voice listener will feed the same line.
-import { useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { post } from './api.js'
 import { Button, Dot } from './ui.jsx'
+import { openMic, sendUtterance } from './voice.js'
 
 const SCREENS = new Set(['bridge', 'system', 'deck', 'queue', 'approvals', 'agents', 'crew', 'skills', 'memory', 'proposals', 'usage', 'evals', 'runs', 'limits'])
 
@@ -9,7 +10,7 @@ const SCREENS = new Set(['bridge', 'system', 'deck', 'queue', 'approvals', 'agen
  * The comms bar along the bottom of every screen: what you said, what the ship said back,
  * and Confirm or Cancel when it read something back. `go` moves the page when a reply says to.
  */
-export default function Comms({ comms, fail, go }) {
+export default function Comms({ comms, voice, fail, go }) {
   const [text, setText] = useState('')
   const [open, setOpen] = useState(false)
   const [sending, setSending] = useState(false)
@@ -99,6 +100,7 @@ export default function Comms({ comms, fail, go }) {
           </Button>
         </div>
       )}
+      <VoiceBar voice={voice} fail={fail} go={go} />
       <form
         className="mt-2.5 flex gap-2"
         onSubmit={(e) => {
@@ -123,5 +125,138 @@ export default function Comms({ comms, fail, go }) {
         </Button>
       </form>
     </section>
+  )
+}
+
+const AWAKE_MS = 8000
+
+/**
+ * Voice controls: Listen keeps the mic open and acts on what starts with "Computer" or
+ * "Captain to bridge"; holding Talk (or the ` key) acts on anything said while held.
+ * What was heard shows as a caption, so you can see it understood before it acts.
+ */
+function VoiceBar({ voice, fail, go }) {
+  const [listening, setListening] = useState(false)
+  const [level, setLevel] = useState(0)
+  const [talking, setTalking] = useState(false)
+  const [caption, setCaption] = useState(null) // { text, kind: 'working' | 'heard' | 'ignored' | 'awake' | 'error' }
+  const mic = useRef(null)
+  const awakeUntil = useRef(0)
+
+  const heard = useCallback(
+    async (pcm, how) => {
+      const mode = how === 'ptt' ? 'ptt' : Date.now() < awakeUntil.current ? 'awake' : 'wake'
+      setCaption({ text: 'Hearing…', kind: 'working' })
+      try {
+        const out = await sendUtterance(pcm, mode)
+        if (!out.text) return setCaption(null)
+        if (out.awake) {
+          awakeUntil.current = Date.now() + AWAKE_MS
+          return setCaption({ text: `${out.text} — listening`, kind: 'awake' })
+        }
+        if (!out.heard) return setCaption({ text: out.text, kind: 'ignored' })
+        awakeUntil.current = 0
+        setCaption({ text: out.text, kind: 'heard' })
+        if (out.reply?.view && SCREENS.has(out.reply.view.screen)) go(out.reply.view)
+      } catch (error) {
+        setCaption({ text: error.message, kind: 'error' })
+      }
+    },
+    [go]
+  )
+
+  const open = useCallback(async () => {
+    if (mic.current) return mic.current
+    post('voice', { action: 'warm' }).catch(() => {})
+    mic.current = await openMic({ onUtterance: heard, onLevel: (l) => setLevel(l) })
+    return mic.current
+  }, [heard])
+
+  const close = () => {
+    mic.current?.stop()
+    mic.current = null
+    setLevel(0)
+  }
+
+  const toggle = async () => {
+    try {
+      if (listening) {
+        close()
+        setListening(false)
+        localStorage.removeItem('ship-listen')
+      } else {
+        await open()
+        setListening(true)
+        localStorage.setItem('ship-listen', '1')
+      }
+    } catch (error) {
+      fail(new Error(error.name === 'NotFoundError' ? 'There is no microphone connected.' : error.name === 'NotAllowedError' ? 'The browser was not allowed to use the microphone.' : error.message))
+    }
+  }
+
+  const talk = useCallback(
+    async (down) => {
+      try {
+        const m = down ? await open() : mic.current
+        m?.talk(down)
+        setTalking(down)
+        if (!down && !listening) setTimeout(() => !listening && mic.current && close(), 200)
+      } catch (error) {
+        setTalking(false)
+        fail(new Error(error.name === 'NotFoundError' ? 'There is no microphone connected.' : error.message))
+      }
+    },
+    [open, listening, fail]
+  )
+
+  // Hold ` anywhere (but in a text box) to talk.
+  useEffect(() => {
+    const typing = () => ['INPUT', 'TEXTAREA', 'SELECT'].includes(document.activeElement?.tagName) || document.activeElement?.isContentEditable
+    const down = (e) => e.code === 'Backquote' && !e.repeat && !typing() && (e.preventDefault(), talk(true))
+    const up = (e) => e.code === 'Backquote' && talking && (e.preventDefault(), talk(false))
+    addEventListener('keydown', down)
+    addEventListener('keyup', up)
+    return () => {
+      removeEventListener('keydown', down)
+      removeEventListener('keyup', up)
+    }
+  }, [talk, talking])
+
+  // Listening again after a reload, if it was on: the projector's page comes back by itself.
+  useEffect(() => {
+    if (localStorage.getItem('ship-listen') && voice?.installed) toggle()
+    return close
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [])
+
+  if (!voice?.installed) return null
+  const tone = { working: 'text-dim', heard: 'text-text', ignored: 'text-dim line-through decoration-dim/40', awake: 'text-cyan', error: 'text-coral' }
+  return (
+    <div className="mt-2.5 flex flex-wrap items-center gap-3">
+      <Button tone={listening ? 'cyan' : 'ghost'} onClick={toggle} aria-pressed={listening} title='Listens for "Computer" or "Captain to bridge"'>
+        {listening ? 'Listening' : 'Listen'}
+      </Button>
+      <Button
+        tone={talking ? 'amber' : 'ghost'}
+        aria-pressed={talking}
+        title="Hold to talk (or hold the ` key)"
+        onPointerDown={(e) => {
+          e.currentTarget.setPointerCapture(e.pointerId)
+          talk(true)
+        }}
+        onPointerUp={() => talk(false)}
+        onPointerCancel={() => talk(false)}
+        onKeyDown={(e) => (e.key === ' ' || e.key === 'Enter') && !e.repeat && (e.preventDefault(), talk(true))}
+        onKeyUp={(e) => (e.key === ' ' || e.key === 'Enter') && (e.preventDefault(), talk(false))}
+      >
+        {talking ? 'Talking…' : 'Hold to talk'}
+      </Button>
+      <span aria-hidden="true" className="h-2 w-24 overflow-hidden rounded-full bg-line">
+        <span className={`block h-full transition-[width] duration-75 ${talking ? 'bg-amber' : 'bg-cyan'}`} style={{ width: `${Math.round(level * 100)}%` }} />
+      </span>
+      <span aria-live="polite" className={`min-w-0 flex-1 truncate text-sm ${caption ? tone[caption.kind] : 'text-dim'}`}>
+        {caption ? (caption.kind === 'ignored' ? caption.text : caption.kind === 'heard' ? `“${caption.text}”` : caption.text) : listening ? 'Say "Computer, …" or "Captain to bridge, …"' : voice.state === 'starting' ? 'Warming up the ears…' : ''}
+      </span>
+    </div>
   )
 }

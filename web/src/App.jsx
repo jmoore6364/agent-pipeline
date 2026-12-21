@@ -557,7 +557,7 @@ export default function App() {
             </motion.div>
           </AnimatePresence>
         )}
-        {state && <Comms comms={state.comms} fail={fail} go={go} />}
+        {state && <Comms comms={state.comms} voice={state.voice} fail={fail} go={go} />}
       </main>
 
       <div aria-live="polite" className="pointer-events-none fixed right-5 bottom-44 z-50 flex w-[min(380px,calc(100vw-40px))] flex-col gap-2">

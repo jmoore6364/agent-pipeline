@@ -24,6 +24,7 @@ import { autoMergeTick, holdMerge, mergeSoon, plannedMerge, reasonText } from '.
 import { baseFix, fixPrompt, startBaseFix } from './basefix.mjs'
 import { chatAgent, chatOf, clearStaleRun, closeNote, crewSummary, crewTick, decidePending, deleteAgent, eventsBetween, getAgent, listAgents, observe, onCrewEvent, postNote, runAgent, saveAgent, seedCrew } from './crew.mjs'
 import { askOfficer, commsState, hear, shipPicture } from './command.mjs'
+import { stopEars, transcribe, voiceStatus, wakeOf, warmEars } from './voice.mjs'
 import { discordStatus, forgetToken, openThread, refreshCommands, saveToken, say, sendTest, sendTo, startDiscord, startPairing, stopDiscord } from './discord.mjs'
 import { answerMessage, chatOpening, costText, lookCap, guessRepo, lookById, lookByThread, lookRunning, lookToProposal, lookToStory, newLook, runLook, setLook } from './look.mjs'
 import { EVENT_KINDS, cleanDiscord, digestTick, discordSettings, notify, notifyState } from './notify.mjs'
@@ -874,6 +875,7 @@ function state() {
     plan: { ...planUsage(), tap: tapState() },
     crew: crewSummary(),
     comms: commsState(),
+    voice: voiceStatus(),
     discord: { ...discordStatus(), settings: discordSettings(), kinds: EVENT_KINDS, ...notifyState() },
     modes: MODES,
     repos: repos().map((repo) => {
@@ -1253,6 +1255,43 @@ async function crewAction(body) {
 
 // ---------------------------------------------------------------- http
 
+/** The raw bytes of a request, for audio. */
+function readBytes(req, limit) {
+  return new Promise((resolve, reject) => {
+    const chunks = []
+    let size = 0
+    req.on('data', (chunk) => {
+      size += chunk.length
+      if (size > limit) {
+        reject(new Error('That clip is too long.'))
+        req.destroy()
+      } else chunks.push(chunk)
+    })
+    req.on('end', () => resolve(Buffer.concat(chunks)))
+    req.on('error', reject)
+  })
+}
+
+// What Whisper tends to "hear" in a quiet room: never a command.
+const PHANTOM = /^\W*(thank you|thanks for watching|you|bye|okay|\.+)?\W*$/i
+
+/**
+ * Something said aloud. `mode` is how the page was listening: 'wake' acts only on what
+ * starts with a wake word ("Computer", "Captain to bridge"), 'awake' (just after a bare
+ * wake word) and 'ptt' (push to talk) act on anything.
+ */
+async function heardAloud(pcm, mode) {
+  const { text = '', ms = 0 } = await transcribe(pcm)
+  if (PHANTOM.test(text)) return { text: '', ms }
+  if (mode === 'wake') {
+    const woke = wakeOf(text)
+    if (!woke) return { text, ms, heard: false }
+    if (!woke.rest || PHANTOM.test(woke.rest)) return { text, ms, heard: false, awake: true }
+    return { text, ms, heard: true, reply: await command(woke.rest) }
+  }
+  return { text, ms, heard: true, reply: await command(text) }
+}
+
 function readBody(req) {
   return new Promise((resolve, reject) => {
     let data = ''
@@ -1582,6 +1621,17 @@ async function handle(method, url, body) {
       return crewAction(body)
     case 'POST /api/command':
       return command(String(body.text || ''))
+    case 'POST /api/voice':
+      // Starting the ears ahead of the first word keeps the first command quick; stopping frees the GPU.
+      if (body.action === 'warm') {
+        warmEars().catch(() => {})
+        return voiceStatus()
+      }
+      if (body.action === 'stop') {
+        stopEars()
+        return voiceStatus()
+      }
+      throw new Error('Unknown action.')
     case 'POST /api/discord':
       return discordAction(body)
     case 'POST /api/automerge': {
@@ -1702,6 +1752,15 @@ export function startServer({ port = 4317, open = true, background = true } = {}
       streams.add(res)
       req.on('close', () => streams.delete(res))
       return
+    }
+
+    if (req.method === 'POST' && url.pathname === '/api/voice/hear') {
+      try {
+        const pcm = await readBytes(req, 16000 * 2 * 30)
+        return send(200, 'application/json', JSON.stringify(await heardAloud(pcm, String(url.searchParams.get('mode') || 'wake'))))
+      } catch (error) {
+        return send(400, 'application/json', JSON.stringify({ error: error.message }))
+      }
     }
 
     try {
