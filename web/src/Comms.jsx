@@ -47,7 +47,7 @@ export default function Comms({ comms, crew, voice, fail, go }) {
     return () => removeEventListener('keydown', onKey)
   }, [])
 
-  const say = async (words) => {
+  const send = async (words) => {
     const said = words.trim()
     if (!said || sending) return
     setSending(true)
@@ -93,10 +93,10 @@ export default function Comms({ comms, crew, voice, fail, go }) {
       {pending && (
         <div role="alertdialog" aria-label="Waiting for your yes" className="mt-2.5 flex flex-wrap items-center gap-3 rounded-md border border-amber/60 px-3 py-2">
           <span className="flex-1 text-sm text-amber">{pending.readback}</span>
-          <Button tone="amber" onClick={() => say('confirm')} disabled={sending}>
+          <Button tone="amber" onClick={() => send('confirm')} disabled={sending}>
             Confirm
           </Button>
-          <Button onClick={() => say('cancel')} disabled={sending}>
+          <Button onClick={() => send('cancel')} disabled={sending}>
             Cancel
           </Button>
         </div>
@@ -106,7 +106,7 @@ export default function Comms({ comms, crew, voice, fail, go }) {
         className="mt-2.5 flex gap-2"
         onSubmit={(e) => {
           e.preventDefault()
-          say(text)
+          send(text)
         }}
       >
         <label className="sr-only" htmlFor="comms-line">

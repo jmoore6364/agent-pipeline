@@ -149,3 +149,13 @@ test('a second question while the first officer thinks is answered once, and not
   for (let i = 0; i < 50 && commsState().busy; i++) await new Promise((res) => setTimeout(res, 10))
   assert.equal(commsState().messages.at(-1).text, 'Peach is idle.')
 })
+
+test("the ship's reply sent back word for word is refused, so it cannot answer itself", async () => {
+  const r = recorder()
+  const first = await hear('start the peach runner', { ship, dispatch: r.dispatch, ask: noAgent })
+  const before = commsState().messages.length
+  const back = await hear(first.text, { ship, dispatch: r.dispatch, ask: noAgent })
+  assert.equal(back.echo, true)
+  assert.equal(commsState().messages.length, before)
+  assert.equal(r.calls.length, 1)
+})

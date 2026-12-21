@@ -222,6 +222,12 @@ export async function hear(raw, { ship, dispatch, ask, officer = 'First officer'
   if (!text) return { said: 'Listening.' }
   const c = readComms()
   const now = () => new Date().toISOString()
+  // Word for word what the ship said a moment ago is the ship's reply coming back, from a page or a
+  // speaker, never the captain: acting on it would answer itself for ever.
+  const flat = wordsOf(text).join(' ')
+  if (flat.split(' ').length > 2 && c.messages.some((m) => m.from === 'ship' && Date.parse(m.at) > Date.now() - 60_000 && wordsOf(m.text).join(' ') === flat)) {
+    return { text: '', echo: true, quiet: true }
+  }
   c.messages.push({ from: 'you', text, at: now() })
   const reply = (entry) => {
     const msg = { from: 'ship', who: officer, at: now(), ...entry }
