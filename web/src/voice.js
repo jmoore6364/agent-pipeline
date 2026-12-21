@@ -278,3 +278,26 @@ async function playNext() {
     if (current) done()
   }
 }
+
+/**
+ * A short soft tone: "I am listening", without words. It does not hold the mic, so you can
+ * talk straight after the wake word, and it is too short and plain for Whisper to make words of.
+ */
+export function chime() {
+  if (!voiceOn()) return
+  try {
+    const ctx = new AudioContext()
+    const tone = ctx.createOscillator()
+    const gain = ctx.createGain()
+    tone.type = 'sine'
+    tone.frequency.setValueAtTime(660, ctx.currentTime)
+    tone.frequency.setValueAtTime(880, ctx.currentTime + 0.07)
+    gain.gain.setValueAtTime(0.0001, ctx.currentTime)
+    gain.gain.exponentialRampToValueAtTime(0.12, ctx.currentTime + 0.02)
+    gain.gain.exponentialRampToValueAtTime(0.0001, ctx.currentTime + 0.16)
+    tone.connect(gain).connect(ctx.destination)
+    tone.start()
+    tone.stop(ctx.currentTime + 0.18)
+    tone.onended = () => ctx.close()
+  } catch {}
+}

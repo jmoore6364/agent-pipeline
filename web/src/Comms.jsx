@@ -2,7 +2,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { post } from './api.js'
 import { Button, Dot } from './ui.jsx'
-import { claim, hush, onSpeaking, onSpeechProblem, openMic, outputs, say, sendUtterance, setSpeakerId, setVoiceOn, speakerId, voiceOn } from './voice.js'
+import { chime, claim, hush, onSpeaking, onSpeechProblem, openMic, outputs, say, sendUtterance, setSpeakerId, setVoiceOn, speakerId, voiceOn } from './voice.js'
 
 const SCREENS = new Set(['bridge', 'system', 'deck', 'queue', 'approvals', 'agents', 'crew', 'skills', 'memory', 'proposals', 'usage', 'evals', 'runs', 'limits', 'screen'])
 
@@ -245,7 +245,7 @@ function VoiceBar({ voice, crew, fail, go, big = false }) {
         if (!out.text) return setCaption(null)
         if (out.awake) {
           awakeUntil.current = Date.now() + AWAKE_MS
-          say('Listening.', 'ship')
+          chime() // not words: the mic would be deaf while they were said, and you are already talking
           return setCaption({ text: `${out.text} — listening`, kind: 'awake' })
         }
         if (out.paused) {

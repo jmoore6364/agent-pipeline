@@ -1276,7 +1276,7 @@ function readBytes(req, limit) {
 }
 
 // What Whisper tends to "hear" in a quiet room: never a command.
-const PHANTOM = /^\W*(thank you|thanks for watching|you|bye|okay|\.+)?\W*$/i
+const PHANTOM = /^\W*(thank you( (so much|very much|for watching))?|thanks( for watching)?|you|bye( bye)?|okay|oh|so|hmm+|um+|uh+|please subscribe|subscribe|\.+)?\W*$/i
 
 /**
  * Something said aloud. `mode` is how the page was listening: 'wake' acts only on what

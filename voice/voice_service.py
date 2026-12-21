@@ -53,7 +53,7 @@ def transcribe(pcm: bytes, hotwords: str = '') -> str:
             audio,
             language='en',
             beam_size=5,  # a little slower than 1, and much better with names
-            vad_filter=True,
+            vad_filter=False,  # the page already cut out the speech; Whisper's own cut drops quiet words on a headset mic
             initial_prompt=PROMPT,
             hotwords=hotwords or None,
             condition_on_previous_text=False,
