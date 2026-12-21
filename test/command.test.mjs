@@ -159,3 +159,19 @@ test("the ship's reply sent back word for word is refused, so it cannot answer i
   assert.equal(commsState().messages.length, before)
   assert.equal(r.calls.length, 1)
 })
+
+test('spoken names and words come through as meant', () => {
+  const rs = [...repos, { name: 'jmoore6364/Musicianist', prs: [] }]
+  assert.deepEqual(quickMatch('see the bridge', rs), { id: 'open', args: { screen: 'bridge' } })
+  assert.deepEqual(quickMatch('show musicians', rs), { id: 'open', args: { screen: 'system', repo: 'jmoore6364/Musicianist' } })
+  assert.deepEqual(quickMatch('bring up the deck please', rs), { id: 'open', args: { screen: 'deck' } })
+  assert.deepEqual(quickMatch('show the proposal', rs), { id: 'open', args: { screen: 'proposals' } })
+  assert.equal(stripWake('Captain tabridge, show peach'), 'show peach')
+})
+
+test('the first officer is told when it hears speech, and what the stations are', () => {
+  const pic = shipPicture({ repos: [], crew: { agents: [{ id: 'triage', name: 'Triage' }] } })
+  assert.deepEqual(pic.crew, [{ id: 'triage', name: 'Triage', station: 'Science' }])
+  assert.match(askPrompt('anything with science', [], pic, 'Crew lead', { spoken: true }), /speech recognition/)
+  assert.doesNotMatch(askPrompt('anything with science', [], pic, 'Crew lead'), /speech recognition/)
+})

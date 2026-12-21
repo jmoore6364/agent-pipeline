@@ -8,6 +8,7 @@
 // first and waits for "confirm".
 import path from 'node:path'
 import { HOME, agentEnv, readJson, record, runAsync, takeSlot, writeJson } from './core.mjs'
+import { closest, wakeOf } from './hearing.mjs'
 
 const FILE = path.join(HOME, 'command.json')
 const KEEP = 200
@@ -112,21 +113,23 @@ const short = (name = '') => String(name).split('/').pop()
 // ---------------------------------------------------------------- words
 
 /** Wake words and the like, taken off the front of what was said. */
-export const stripWake = (text) =>
-  String(text || '')
-    .trim()
-    .replace(/^(captain to bridge|computer|bridge|ship)\b[\s,.:!-]*/i, '')
-    .trim()
+export const stripWake = (text) => {
+  const said = String(text || '').trim()
+  const woke = wakeOf(said)
+  return (woke ? woke.rest : said).replace(/^(bridge|ship)\b[\s,.:!-]*/i, '').trim()
+}
+
+/** Each crew member's station on the Deck, so "science" means Triage. Crew added later have none. */
+export const STATIONS = { 'crew-lead': 'First officer', steward: 'Operations', 'base-keeper': 'Engineering', 'setup-doctor': 'Systems', triage: 'Science' }
 
 const YES = /^(yes|yeah|yep|confirm(ed)?|do it|go ahead|affirmative|make it so|engage|proceed)\b/i
 const NO = /^(no|nope|cancel|abort|belay that|never ?mind|stop that)\b/i
 
 /** The system a word names: its short name, ignoring case, dashes and spaces ("coin op" is coin-op). */
 export function repoByWord(word, repos) {
-  const flat = (s) => String(s).toLowerCase().replace(/[^a-z0-9]/g, '')
-  const w = flat(word)
-  if (!w) return null
-  return repos.find((r) => flat(short(r.name)) === w) || repos.find((r) => flat(short(r.name)).startsWith(w) && w.length >= 3) || null
+  // By sound-alike, since speech comes spelled as it sounded: "musicians" is Musicianist.
+  const name = closest(word, repos.map((r) => short(r.name)))
+  return name ? repos.find((r) => short(r.name) === name) || null : null
 }
 
 const SCREEN_WORDS = { bridge: 'bridge', deck: 'deck', crew: 'crew', queue: 'queue', approvals: 'approvals', agents: 'agents', chats: 'agents', skills: 'skills', memory: 'memory', proposals: 'proposals', usage: 'usage', evals: 'evals', runs: 'runs', limits: 'limits', settings: 'limits' }
@@ -138,10 +141,12 @@ const SCREEN_WORDS = { bridge: 'bridge', deck: 'deck', crew: 'crew', queue: 'que
 export function quickMatch(text, repos) {
   const t = text.toLowerCase().replace(/[.!?]+$/, '').replace(/\s+/g, ' ').trim()
   let m
-  if ((m = /^(?:show|open|go to|switch to|on screen|take me to)(?: me)?(?: the)? ([a-z0-9 -]+?)(?: screen| system)?$/.exec(t))) {
+  if ((m = /^(?:show|open|see|view|display|bring up|pull up|put up|go to|switch to|on screen|take me to|take us to)(?: me| us)?(?: the)? ([a-z0-9 -]+?)(?: screen| system| page)?(?: on screen| please)?$/.exec(t))) {
     if (SCREEN_WORDS[m[1]]) return { id: 'open', args: { screen: SCREEN_WORDS[m[1]] } }
     const repo = repoByWord(m[1], repos)
     if (repo) return { id: 'open', args: { screen: 'system', repo: repo.name } }
+    const screen = closest(m[1], Object.keys(SCREEN_WORDS))
+    if (screen) return { id: 'open', args: { screen: SCREEN_WORDS[screen] } }
     return null
   }
   if ((m = /^(start|stop) (?:the )?([a-z0-9 -]+?) runner$/.exec(t)) || (m = /^(start|stop) (?:the )?runner (?:on|for|in) ([a-z0-9 -]+)$/.exec(t))) {
@@ -377,7 +382,7 @@ export function shipPicture(state) {
       setupFailure: r.setupFailure?.title || ''
     })),
     crewAsks: (state.crew?.pending || []).map((p) => ({ id: p.id, text: p.text })),
-    crew: (state.crew?.agents || []).filter((a) => !a.broken).map((a) => ({ id: a.id, name: a.name })),
+    crew: (state.crew?.agents || []).filter((a) => !a.broken).map((a) => ({ id: a.id, name: a.name, station: STATIONS[a.id] || '' })),
     model: state.settings?.model || '',
     usageTodayUsd: Number((state.today?.costUsd || 0).toFixed(2))
   }
@@ -400,13 +405,15 @@ export const ASK_SCHEMA = {
   }
 }
 
-export function askPrompt(text, earlier, ship, officer) {
+export function askPrompt(text, earlier, ship, officer, { spoken = false } = {}) {
   return `You are ${officer}, the first officer of a ship whose systems are software repositories. Agents build the stories in them (GitHub issues) and open pull requests; the captain, who is talking to you, decides. The captain talks to you by text or by voice on a big screen, so answer like someone speaking: one to three short sentences, no lists, no markdown, numbers said plainly.
 
 You act only through these commands, with the captain's authority. Use the exact repo names from the ship below. Commands marked "confirm" are read back to the captain and wait for a yes; you do not need to ask first yourself.
 ${Object.entries(COMMANDS).map(([id, c]) => `- ${id}${c.risk === 'confirm' ? ' (confirm)' : ''}: ${c.help}`).join('\n')}
 Screens for open: ${SCREENS.join(', ')}.
 
+The crew below stand at stations on the Deck: when the captain names a station ("science", "engineering", "operations"), they mean the crew member at it, not a system. Ask a crew member something with crew-ask.
+${spoken ? `\nThe captain spoke this; it reached you through speech recognition, which mishears names and small words ("musicians" for Musicianist, "see" for "show"). Read it as what they most likely meant, using the names below. When two readings are both likely and the difference matters, ask which they meant, in a few words.\n` : ''}
 When the captain asks a question, answer it from the ship below and give no commands. When they ask for something, give the commands and say briefly what you are doing. When it is unclear which system or number they mean, ask instead of guessing. Never invent pull request or story numbers.
 
 # The ship now
@@ -420,12 +427,12 @@ ${text}
 }
 
 /** Asks the first officer, as a headless agent run that only reads what it is given. */
-export async function askOfficer(text, earlier, ship, { model = 'claude-haiku-5-5', officer = 'First officer' } = {}) {
+export async function askOfficer(text, earlier, ship, { model = 'claude-haiku-5-5', officer = 'First officer', spoken = false } = {}) {
   let release = null
   try {
     while (!(release = takeSlot())) await new Promise((r) => setTimeout(r, 1000))
     const args = ['-p', '--output-format', 'json', '--json-schema', JSON.stringify(ASK_SCHEMA), '--permission-mode', 'dontAsk', '--tools', '', '--max-budget-usd', '0.5', '--model', model]
-    const result = await runAsync('claude', args, { cwd: HOME, input: askPrompt(text, earlier, ship, officer), baseEnv: agentEnv(), timeoutMs: 3 * 60_000 })
+    const result = await runAsync('claude', args, { cwd: HOME, input: askPrompt(text, earlier, ship, officer, { spoken }), baseEnv: agentEnv(), timeoutMs: 3 * 60_000 })
     let parsed
     try {
       parsed = JSON.parse(result.stdout)

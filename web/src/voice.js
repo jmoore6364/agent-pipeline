@@ -46,7 +46,7 @@ export async function openMic({ onUtterance, onLevel = () => {} }) {
   node.connect(ctx.destination) // it only runs when connected; it writes silence
 
   const frameMs = (4096 / ctx.sampleRate) * 1000
-  const preroll = Math.ceil(300 / frameMs)
+  const preroll = Math.ceil(600 / frameMs) // the start of the first word, which is quieter than the rest
   const tail = Math.ceil(700 / frameMs)
   let floor = 0.004
   let recent = [] // the last moment before speech starts, so the first word is not clipped

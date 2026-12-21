@@ -23,7 +23,7 @@ import { approvalsFor, evidenceState, noteEvidence } from './approvals.mjs'
 import { autoMergeTick, holdMerge, mergeSoon, plannedMerge, reasonText } from './automerge.mjs'
 import { baseFix, fixPrompt, startBaseFix } from './basefix.mjs'
 import { chatAgent, chatOf, clearStaleRun, closeNote, crewSummary, crewTick, decidePending, deleteAgent, eventsBetween, getAgent, listAgents, observe, onCrewEvent, postNote, runAgent, saveAgent, seedCrew } from './crew.mjs'
-import { askOfficer, commsState, echoOf, hear, readComms, shipPicture } from './command.mjs'
+import { STATIONS, askOfficer, commsState, echoOf, hear, readComms, shipPicture } from './command.mjs'
 import { cleanSpeech, quietNow, speechSettings, stopEars, synthesize, transcribe, voiceFor, voiceList, voiceStatus, wakeOf, warmEars } from './voice.mjs'
 import { discordStatus, forgetToken, openThread, refreshCommands, saveToken, say, sendTest, sendTo, startDiscord, startPairing, stopDiscord } from './discord.mjs'
 import { answerMessage, chatOpening, costText, lookCap, guessRepo, lookById, lookByThread, lookRunning, lookToProposal, lookToStory, newLook, runLook, setLook } from './look.mjs'
@@ -1286,7 +1286,10 @@ const PHANTOM = /^\W*(thank you|thanks for watching|you|bye|okay|\.+)?\W*$/i
 const heardTimes = []
 
 async function heardAloud(pcm, mode) {
-  const { text = '', ms = 0 } = await transcribe(pcm)
+  // The ship's own names, so Whisper hears "Musicianist", not "musicians".
+  const crew = listAgents().filter((a) => !a.broken)
+  const hints = ['Captain to bridge', 'Computer', ...repos().map((r) => shortName(r.name)), ...crew.map((a) => a.name), ...crew.map((a) => STATIONS[a.id])]
+  const { text = '', ms = 0 } = await transcribe(pcm, hints)
   if (PHANTOM.test(text)) return { text: '', ms }
   // The ship's own words, back through the speakers: never a command.
   if (echoOf(text, readComms().messages)) return { text, ms, heard: false, echo: true }
@@ -1303,10 +1306,10 @@ async function heardAloud(pcm, mode) {
     if (!woke.rest || PHANTOM.test(woke.rest)) return { text, ms, heard: false, awake: true }
     if (echoOf(woke.rest, readComms().messages)) return { text, ms, heard: false, echo: true }
     heardTimes.push(now)
-    return { text, ms, heard: true, reply: await command(woke.rest) }
+    return { text, ms, heard: true, reply: await command(woke.rest, { spoken: true }) }
   }
   heardTimes.push(now)
-  return { text, ms, heard: true, reply: await command(text) }
+  return { text, ms, heard: true, reply: await command(text, { spoken: true }) }
 }
 
 function readBody(req) {
@@ -1430,7 +1433,7 @@ async function api(req, url) {
 }
 
 /** Talking to the ship: a command runs the same route its button does, then the page hears of it. */
-async function command(text) {
+async function command(text, { spoken = false } = {}) {
   const dispatch = async (pathname, body) => {
     const out = await handle('POST', new URL(pathname, 'http://local'), body)
     pushState()
@@ -1441,7 +1444,7 @@ async function command(text) {
     ship: shipPicture(state()),
     dispatch,
     officer,
-    ask: (said, earlier, ship) => askOfficer(said, earlier, ship, { officer }).finally(() => pushState())
+    ask: (said, earlier, ship) => askOfficer(said, earlier, ship, { officer, spoken }).finally(() => pushState())
   })
   pushState()
   return out

@@ -20,6 +20,7 @@ import os
 import sys
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from urllib.parse import parse_qs, urlparse
 from threading import Lock
 
 # NVIDIA's libraries installed with pip live inside this environment, off Windows' search path.
@@ -45,11 +46,17 @@ model = WhisperModel(MODEL, device=DEVICE, compute_type='float16' if DEVICE == '
 lock = Lock()  # one utterance at a time on the GPU
 
 
-def transcribe(pcm: bytes) -> str:
+def transcribe(pcm: bytes, hotwords: str = '') -> str:
     audio = np.frombuffer(pcm, np.int16).astype(np.float32) / 32768
     with lock:
         segments, _ = model.transcribe(
-            audio, language='en', beam_size=1, vad_filter=True, initial_prompt=PROMPT, condition_on_previous_text=False
+            audio,
+            language='en',
+            beam_size=5,  # a little slower than 1, and much better with names
+            vad_filter=True,
+            initial_prompt=PROMPT,
+            hotwords=hotwords or None,
+            condition_on_previous_text=False,
         )
         return ' '.join(s.text.strip() for s in segments).strip()
 
@@ -129,15 +136,17 @@ class Handler(BaseHTTPRequestHandler):
             self.end_headers()
             self.wfile.write(audio)
             return
-        if self.path != '/hear':
+        url = urlparse(self.path)
+        if url.path != '/hear':
             return self.reply(404, {'error': 'not found'})
+        hotwords = (parse_qs(url.query).get('hotwords') or [''])[0][:600]
         size = int(self.headers.get('Content-Length') or 0)
         if size <= 0 or size > MAX_BYTES or size % 2:
             return self.reply(400, {'error': 'send up to thirty seconds of 16 kHz 16-bit PCM'})
         pcm = self.rfile.read(size)
         start = time.time()
         try:
-            text = transcribe(pcm)
+            text = transcribe(pcm, hotwords)
         except Exception as error:  # a bad clip should not take the ears down
             return self.reply(500, {'error': str(error)})
         self.reply(200, {'text': text, 'ms': round((time.time() - start) * 1000)})

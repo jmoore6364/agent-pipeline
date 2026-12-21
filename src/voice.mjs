@@ -28,12 +28,8 @@ export function voiceStatus() {
   }
 }
 
-/** The words that wake the ship, and the rest of what was said. */
-const WAKE = /^\W*(computer|captain,? to (?:the )?bridge)\b[\s,.:;!?-]*/i
-export function wakeOf(text) {
-  const m = WAKE.exec(text || '')
-  return m ? { wake: m[1], rest: text.slice(m[0].length).trim() } : null
-}
+// The words that wake the ship are matched by sound: see hearing.mjs.
+export { wakeOf } from './hearing.mjs'
 
 /** Starts the service, or returns the one starting. Resolves with its port. */
 function start() {
@@ -74,10 +70,12 @@ export function stopEars() {
   ears = null
 }
 
-/** Turns an utterance (16 kHz mono 16-bit PCM) into text. */
-export async function transcribe(pcm) {
+/** Turns an utterance (16 kHz mono 16-bit PCM) into text, with names to listen for. */
+export async function transcribe(pcm, hints = []) {
   const port = await start()
-  const res = await fetch(`http://127.0.0.1:${port}/hear`, { method: 'POST', body: pcm, headers: { 'Content-Type': 'application/octet-stream' } })
+  // Names Whisper would not know (systems, crew, stations), so it spells them the ship's way.
+  const words = [...new Set(hints.filter(Boolean))].join(', ').slice(0, 600)
+  const res = await fetch(`http://127.0.0.1:${port}/hear${words ? `?hotwords=${encodeURIComponent(words)}` : ''}`, { method: 'POST', body: pcm, headers: { 'Content-Type': 'application/octet-stream' } })
   const out = await res.json().catch(() => ({}))
   if (!res.ok) throw new Error(out.error || `The voice service answered ${res.status}.`)
   return out

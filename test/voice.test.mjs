@@ -11,8 +11,8 @@ const { wakeOf } = await import('../src/voice.mjs')
 test('wake words, however Whisper punctuates them', () => {
   assert.deepEqual(wakeOf('Computer, show peach.'), { wake: 'Computer', rest: 'show peach.' })
   assert.deepEqual(wakeOf('Captain to bridge. What needs me?'), { wake: 'Captain to bridge', rest: 'What needs me?' })
-  assert.deepEqual(wakeOf('Captain, to the bridge!'), { wake: 'Captain, to the bridge', rest: '' })
-  assert.deepEqual(wakeOf('computer'), { wake: 'computer', rest: '' })
+  assert.deepEqual(wakeOf('Captain, to the bridge!'), { wake: 'Captain to bridge', rest: '' })
+  assert.deepEqual(wakeOf('computer'), { wake: 'Computer', rest: '' })
 })
 
 test('speech without a wake word is not for the ship', () => {
@@ -55,4 +55,24 @@ test('only downloaded voices can be chosen, and numbers are kept in range', () =
   assert.throws(() => cleanSpeech({ quietFrom: '25:00' }), /time like 22:00/)
   const out = cleanSpeech({ cast: { steward: { voice: 'en_GB-vctk-medium', speaker: 500, rate: 9 } }, announce: false })
   assert.deepEqual(out, { announce: false, cast: { steward: { voice: 'en_GB-vctk-medium', speaker: 108, rate: 1.6 } } })
+})
+
+const { closest } = await import('../src/hearing.mjs')
+
+test('wake words are matched by how they sound', () => {
+  assert.deepEqual(wakeOf('Captain tabridge, show peach'), { wake: 'Captain to bridge', rest: 'show peach' })
+  assert.deepEqual(wakeOf('Kept in to bridge. Status.'), { wake: 'Captain to bridge', rest: 'Status.' })
+  assert.deepEqual(wakeOf('Compute her, show dojo'), { wake: 'Computer', rest: 'show dojo' })
+  assert.equal(wakeOf('Computers are fun'), null)
+  assert.equal(wakeOf('Show peach.'), null)
+})
+
+test('names are matched by how they sound, and not guessed when two are as close', () => {
+  const names = ['adventurer', 'Musicianist', 'dojo', 'auditions', 'myos', 'activityplatform', 'peach', 'coin-op']
+  assert.equal(closest('musicians', names), 'Musicianist')
+  assert.equal(closest('do joe', names), 'dojo')
+  assert.equal(closest('my os', names), 'myos')
+  assert.equal(closest('activity platform', names), 'activityplatform')
+  assert.equal(closest('weather', names), null)
+  assert.equal(closest('bat', ['cat', 'hat']), null)
 })
