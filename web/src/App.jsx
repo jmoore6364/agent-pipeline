@@ -13,11 +13,13 @@ import Memory from './views/Memory.jsx'
 import Proposals from './views/Proposals.jsx'
 import Queue from './views/Queue.jsx'
 import Runs from './views/Runs.jsx'
+import Ship from './views/Ship.jsx'
 import Skills from './views/Skills.jsx'
 import Usage from './views/Usage.jsx'
 
 const VIEWS = [
-  { id: 'bridge', name: 'Bridge', view: Bridge },
+  { id: 'bridge', name: 'Bridge', view: Ship, ship: true },
+  { id: 'system', name: 'System', view: Bridge },
   { id: 'queue', name: 'Queue', view: Queue },
   { id: 'approvals', name: 'Approvals', view: Approvals },
   { id: 'agents', name: 'Agents', view: Agents },
@@ -363,7 +365,9 @@ export default function App() {
           })
           n.onclick = () => {
             window.focus()
-            location.hash = 'bridge'
+            // Opens the system it came from.
+            setRepoName(item.repo.name)
+            location.hash = 'system'
             n.close()
           }
         }
@@ -402,6 +406,11 @@ export default function App() {
   const View = current.view
 
   const runner = (action) => post('runner', { repo: repo.name, action }).catch(fail)
+  // From the Bridge, picking a system opens its screen; elsewhere it changes the system shown.
+  const openSystem = (name) => {
+    setRepoName(name)
+    if (current.ship) location.hash = 'system'
+  }
 
   return (
     <div className="flex min-h-full flex-wrap items-stretch">
@@ -431,20 +440,22 @@ export default function App() {
           ))}
         </div>
         <div className="flex flex-col gap-2.5 rounded-md border border-line bg-panel p-3.5">
-          <span className="label">Repositories</span>
-          {state?.repos.length === 0 && <span className="text-xs text-dim">None yet. Add one below.</span>}
+          <span className="label">Systems</span>
+          {state?.repos.length === 0 && <span className="text-xs text-dim">None yet. Add a repository below.</span>}
           {state?.repos.map((r) => (
             <button
               key={r.name}
               type="button"
-              onClick={() => setRepoName(r.name)}
-              aria-pressed={repo?.name === r.name}
+              onClick={() => openSystem(r.name)}
+              aria-pressed={!current.ship && repo?.name === r.name}
               className={`flex min-h-11 items-center gap-2 rounded border bg-transparent px-2 text-left font-mono text-xs ${
-                repo?.name === r.name ? 'border-cyan text-text' : 'border-transparent text-dim hover:border-edge'
+                !current.ship && repo?.name === r.name ? 'border-cyan text-text' : 'border-transparent text-dim hover:border-edge'
               }`}
             >
               <Dot tone={r.runnerPid ? 'mint' : 'off'} pulse={Boolean(r.runnerPid)} />
-              <span className="min-w-0 break-all">{r.name}</span>
+              <span className="min-w-0 truncate" title={r.name}>
+                {r.name.split('/').pop()}
+              </span>
             </button>
           ))}
           <AddRepo
@@ -478,9 +489,16 @@ export default function App() {
             <span className={`text-xs tracking-[0.2em] ${linked ? 'text-cyan' : 'text-coral'}`}>
               {current.name.toUpperCase()} · {linked ? 'LIVE' : 'RECONNECTING'}
             </span>
-            <h1 className="m-0 text-3xl font-bold tracking-[0.04em]">{repo ? repo.name : 'No repository yet'}</h1>
+            <h1 className="m-0 text-3xl font-bold tracking-[0.04em]">
+              {current.ship ? `The ship · ${state?.repos.length || 0} ${state?.repos.length === 1 ? 'system' : 'systems'}` : repo ? repo.name : 'No repository yet'}
+            </h1>
           </div>
-          {repo && (
+          {current.ship && alerts === 'default' && (
+            <Button tone="amber" onClick={() => Notification.requestPermission().then(setAlerts)}>
+              Turn on desktop alerts
+            </Button>
+          )}
+          {repo && !current.ship && (
             <div className="flex flex-wrap items-center gap-2">
               <Pill tone={repo.runnerPid ? 'mint' : 'plain'}>
                 <Dot tone={repo.runnerPid ? 'mint' : 'off'} pulse={Boolean(repo.runnerPid)} />
@@ -508,26 +526,26 @@ export default function App() {
         </header>
 
         {!state && <p className="text-dim">Connecting to the local server…</p>}
-        {state && repo && !repo.configFound && (
+        {state && repo && !current.ship && !repo.configFound && (
           <p className="m-0 rounded-md border border-amber px-4 py-3 text-sm text-amber">
             This repo has no agent-pipeline.config.mjs, so a runner cannot start. Run `agent-pipeline init` in it.
           </p>
         )}
-        {state && repo?.error && (
+        {state && !current.ship && repo?.error && (
           <p className="m-0 rounded-md border border-coral px-4 py-3 text-sm text-coral">GitHub could not be read: {repo.error}</p>
         )}
 
         {state && (
           <AnimatePresence mode="wait">
             <motion.div
-              key={`${current.id}-${repo?.name}`}
+              key={current.ship ? current.id : `${current.id}-${repo?.name}`}
               initial={{ opacity: 0, y: 8 }}
               animate={{ opacity: 1, y: 0 }}
               exit={{ opacity: 0 }}
               transition={{ duration: 0.18 }}
               className="flex min-w-0 flex-col gap-5"
             >
-              <View state={state} repo={repo} fail={fail} toast={toast} />
+              <View state={state} repo={repo} fail={fail} toast={toast} openSystem={openSystem} />
             </motion.div>
           </AnimatePresence>
         )}

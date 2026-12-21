@@ -1621,7 +1621,12 @@ async function api(req, url) {
   }
 }
 
-export function startServer({ port = 4317, open = true } = {}) {
+/**
+ * With background false the server only serves the UI, with no chat pickup, preview sweep,
+ * releases, crew, auto-merge or Discord: for a second copy beside the real one (a branch of
+ * the UI on another port), so those jobs do not run twice.
+ */
+export function startServer({ port = 4317, open = true, background = true } = {}) {
   const hosts = new Set([`127.0.0.1:${port}`, `localhost:${port}`])
 
   const server = http.createServer(async (req, res) => {
@@ -1675,34 +1680,38 @@ export function startServer({ port = 4317, open = true } = {}) {
     process.exit(1)
   })
   setInterval(pushState, 2000).unref()
-  // Chats answer in processes of their own: pick up the ones still answering from before a restart.
-  resumeChats((event) => broadcast('chat', event)).catch(() => {})
-  // Previews of pull requests that were merged or closed (on GitHub too) are deleted.
-  const sweep = () =>
-    sweepPreviews(async (repo, n) => JSON.parse(await ghAsync(repo.path, ['pr', 'view', String(n), '--json', 'state'])).state)
-      .then((gone) => gone.length && console.log(`Deleted previews of merged or closed pull requests: ${gone.join(', ')}`))
-      .catch(() => {})
-  setInterval(sweep, 5 * 60 * 1000).unref()
-  // Releases start only from the UI; this rereads their settings and tidies up after dead jobs.
-  let releaseBusy = false
-  const releases = () => {
-    if (releaseBusy) return
-    releaseBusy = true
-    releaseTick()
-      .catch((error) => console.error(`Release: ${error.message}`))
-      .finally(() => (releaseBusy = false))
+  if (background) {
+    // Chats answer in processes of their own: pick up the ones still answering from before a restart.
+    resumeChats((event) => broadcast('chat', event)).catch(() => {})
+    // Previews of pull requests that were merged or closed (on GitHub too) are deleted.
+    const sweep = () =>
+      sweepPreviews(async (repo, n) => JSON.parse(await ghAsync(repo.path, ['pr', 'view', String(n), '--json', 'state'])).state)
+        .then((gone) => gone.length && console.log(`Deleted previews of merged or closed pull requests: ${gone.join(', ')}`))
+        .catch(() => {})
+    setInterval(sweep, 5 * 60 * 1000).unref()
+    // Releases start only from the UI; this rereads their settings and tidies up after dead jobs.
+    let releaseBusy = false
+    const releases = () => {
+      if (releaseBusy) return
+      releaseBusy = true
+      releaseTick()
+        .catch((error) => console.error(`Release: ${error.message}`))
+        .finally(() => (releaseBusy = false))
+    }
+    setInterval(releases, 30_000).unref()
+    setTimeout(releases, 3_000).unref()
+    // The crew: one look a minute; it wakes at most one agent, and only when switched on.
+    clearStaleRun(pidAlive)
+    seedCrew()
+    setInterval(() => crewTick(crewHooks).catch((error) => console.error(`Crew: ${error.message}`)), 60_000).unref()
+    // Auto-merge, and what goes out to Discord.
+    setInterval(outsideTick, 60_000).unref()
+    setTimeout(outsideTick, 25_000).unref()
+    startDiscord(discordHooks)
+    setTimeout(sweep, 20_000).unref()
+  } else {
+    console.log('Background jobs are off (--no-background): no crew, auto-merge, Discord, releases, chat pickup or preview sweeps here.')
   }
-  setInterval(releases, 30_000).unref()
-  setTimeout(releases, 3_000).unref()
-  // The crew: one look a minute; it wakes at most one agent, and only when switched on.
-  clearStaleRun(pidAlive)
-  seedCrew()
-  setInterval(() => crewTick(crewHooks).catch((error) => console.error(`Crew: ${error.message}`)), 60_000).unref()
-  // Auto-merge, and what goes out to Discord.
-  setInterval(outsideTick, 60_000).unref()
-  setTimeout(outsideTick, 25_000).unref()
-  startDiscord(discordHooks)
-  setTimeout(sweep, 20_000).unref()
   // A comment line now and then keeps an idle stream from being dropped.
   setInterval(() => streams.forEach((res) => res.write(': ping\n\n')), 25_000).unref()
   server.listen(port, '127.0.0.1', () => {
