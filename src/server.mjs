@@ -23,7 +23,7 @@ import { approvalsFor, evidenceState, noteEvidence } from './approvals.mjs'
 import { autoMergeTick, holdMerge, mergeSoon, plannedMerge, reasonText } from './automerge.mjs'
 import { baseFix, fixPrompt, startBaseFix } from './basefix.mjs'
 import { chatAgent, chatOf, clearStaleRun, closeNote, crewSummary, crewTick, decidePending, deleteAgent, eventsBetween, getAgent, listAgents, observe, onCrewEvent, postNote, runAgent, saveAgent, seedCrew } from './crew.mjs'
-import { STATIONS, askOfficer, commsState, echoOf, hear, readComms, shipPicture } from './command.mjs'
+import { STATIONS, askOfficer, checksOf, commsState, echoOf, hear, readComms, shipPicture } from './command.mjs'
 import { cleanSpeech, quietNow, speechSettings, stopEars, synthesize, transcribe, voiceFor, voiceList, voiceStatus, wakeOf, warmEars } from './voice.mjs'
 import { discordStatus, forgetToken, openThread, refreshCommands, saveToken, say, sendTest, sendTo, startDiscord, startPairing, stopDiscord } from './discord.mjs'
 import { answerMessage, chatOpening, costText, lookCap, guessRepo, lookById, lookByThread, lookRunning, lookToProposal, lookToStory, newLook, runLook, setLook } from './look.mjs'
@@ -99,7 +99,7 @@ async function loadIssues(repo, entry) {
       ghAsync(repo.path, ['issue', 'list', '--state', 'open', '--limit', '200', '--json', 'number,title,labels,author,body,url']),
       // Sub-issue links are extra: without them a feature can still list its sub-stories as a task list.
       ghAsync(repo.path, subIssueCountsArgs(repo.name)).then(subIssueCounts, () => new Map()),
-      ghAsync(repo.path, ['pr', 'list', '--state', 'open', '--limit', '100', '--json', 'number,title,url,headRefName,headRefOid,baseRefName,isDraft,isCrossRepository,author,labels,body'])
+      ghAsync(repo.path, ['pr', 'list', '--state', 'open', '--limit', '100', '--json', 'number,title,url,headRefName,headRefOid,baseRefName,isDraft,isCrossRepository,author,labels,body,statusCheckRollup'])
     ])
     // The repo's risk policy, for sorting pull requests the runner did not sort itself.
     entry.cfg = await loadRepoConfig(repo.path).catch(() => entry.cfg)
@@ -119,6 +119,7 @@ async function loadIssues(repo, entry) {
         author: pr.author?.login || '',
         head: pr.headRefOid,
         held: (pr.labels || []).some((l) => l.name === HELD_LABEL),
+        checks: checksOf(pr.statusCheckRollup),
         closes: [...new Set([...String(pr.body || '').matchAll(/\bcloses #(\d+)/gi)].map((m) => Number(m[1])))]
       }))
       .sort((a, b) => b.pipeline - a.pipeline || a.number - b.number)

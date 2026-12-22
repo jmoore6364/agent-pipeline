@@ -49,14 +49,19 @@ export const COMMANDS = {
     said: (a) => `${short(a.repo)} #${a.issue} is out of the queue.`
   },
   merge: {
-    help: "Approve and merge one of the pipeline's pull requests: { repo, number }",
+    help: "Merge an open pull request: the pipeline's are approved and merged, others (Dependabot's, people's) merged as their system's screen does. When GitHub's requirements are not met yet, it merges once they are: { repo, number }",
     risk: 'confirm',
     readback: (a, ship) => {
       const pr = ship.repos.find((r) => r.name === a.repo)?.prs.find((p) => p.number === a.number)
-      return `Merge ${short(a.repo)} #${a.number}${pr ? `, "${pr.title}"` : ''}${pr?.held ? `. It is held: ${pr.held}` : ''}? Merging cannot be undone.`
+      const who = pr && pr.from !== 'pipeline' ? ` from ${pr.from === 'dependabot' ? 'Dependabot' : pr.from || 'someone else'}` : ''
+      const checks = { passing: ' Its checks pass.', failing: ' Its checks are failing.', running: ' Its checks are still running, so it merges when they pass.', none: ' It has no checks.' }[pr?.checks] || ''
+      return `Merge ${short(a.repo)} #${a.number}${pr ? `, "${pr.title}"` : ''}${who}${pr?.into ? ` into ${pr.into}` : ''}?${pr?.held ? ` It is held: ${pr.held}.` : ''}${checks} Merging cannot be undone.`
     },
-    call: (a) => ['/api/approvals', { repo: a.repo, number: a.number, action: 'approve' }],
-    said: (a) => `${short(a.repo)} #${a.number} is merged.`
+    call: (a) => (a.pipeline ? ['/api/approvals', { repo: a.repo, number: a.number, action: 'approve' }] : ['/api/merge', { repo: a.repo, number: a.number }]),
+    said: (a, ship, done) => {
+      const how = typeof done === 'string' ? done : done?.how
+      return how === 'waiting' ? `${short(a.repo)} #${a.number} will merge once GitHub's requirements are met.` : `${short(a.repo)} #${a.number} is merged.`
+    }
   },
   'send-back': {
     help: 'Send a pull request back to the agents with a note: { repo, number, note }',
@@ -64,6 +69,18 @@ export const COMMANDS = {
     readback: (a) => `Send ${short(a.repo)} #${a.number} back with the note "${a.note}"? The pull request is closed and its stories are queued again.`,
     call: (a) => ['/api/approvals', { repo: a.repo, number: a.number, action: 'send-back', note: a.note }],
     said: (a) => `${short(a.repo)} #${a.number} is sent back.`
+  },
+  'dependabot-bring': {
+    help: "Bring Dependabot pull requests that are aimed at production over to the development branch (promoteFrom), as one new pull request into it; the originals are closed: { repo, numbers }",
+    risk: 'confirm',
+    readback: (a, ship) => {
+      const repo = ship.repos.find((r) => r.name === a.repo)
+      const list = a.numbers.map((n) => `#${n}`).join(', ')
+      const title = a.numbers.length === 1 ? repo?.prs.find((p) => p.number === a.numbers[0])?.title : ''
+      return `Bring ${short(a.repo)} ${list}${title ? `, "${title}",` : ''} to ${repo.promoteFrom}? A pull request into ${repo.promoteFrom} is opened, and ${a.numbers.length === 1 ? 'the original is' : 'the originals are'} closed.`
+    },
+    call: (a) => ['/api/dependabot', { repo: a.repo, action: 'bring', numbers: a.numbers }],
+    said: (a, ship) => `Bringing ${short(a.repo)} ${a.numbers.map((n) => `#${n}`).join(', ')} to ${ship.repos.find((r) => r.name === a.repo)?.promoteFrom}. Its progress is in the Release panel on ${short(a.repo)}'s screen.`
   },
   preview: {
     help: "Run a pull request (or the base branch, without number) to try it: { repo, number? }",
@@ -167,6 +184,10 @@ export function quickMatch(text, repos) {
     const repo = repoByWord(m[2], repos)
     return repo ? { id: m[1] ? 'unqueue' : 'queue', args: { repo: repo.name, issue: Number(m[3]) } } : null
   }
+  if ((m = /^(?:bring|move|take) ([a-z0-9 -]+?) (?:pr |pull request |number )?#?(\d+) (?:over )?(?:to|into|onto) ([a-z0-9-]+)(?: branch)?$/.exec(t))) {
+    const repo = repoByWord(m[1], repos)
+    return repo ? { id: 'dependabot-bring', args: { repo: repo.name, numbers: [Number(m[2])], to: m[3] } } : null
+  }
   if ((m = /^(?:try|preview|run) ([a-z0-9 -]+?) (?:pr |pull request |number )?#?(\d+)$/.exec(t))) {
     const repo = repoByWord(m[1], repos)
     return repo ? { id: 'preview', args: { repo: repo.name, number: Number(m[2]) } } : null
@@ -196,15 +217,39 @@ function check(cmd, ship) {
   const spec = COMMANDS[cmd.id]
   if (!spec) throw new Error(`I do not know how to ${cmd.id}.`)
   const a = { ...(cmd.args || {}) }
-  if ('repo' in a || /runner|queue|merge|send-back|preview|scout/.test(cmd.id)) {
+  if ('repo' in a || /runner|queue|merge|send-back|preview|scout|dependabot/.test(cmd.id)) {
     const repo = ship.repos.find((r) => r.name === a.repo) || repoByWord(a.repo, ship.repos)
     if (!repo && cmd.id !== 'open') throw new Error(`There is no system called ${a.repo || '(none given)'}.`)
     if (repo) a.repo = repo.name
   }
   for (const k of ['number', 'issue']) if (k in a && a[k] != null) a[k] = Number(a[k])
-  if (cmd.id === 'merge' || cmd.id === 'send-back') {
-    const pr = ship.repos.find((r) => r.name === a.repo)?.prs.find((p) => p.number === a.number)
+  if (cmd.id === 'send-back') {
+    const pr = ship.repos.find((r) => r.name === a.repo)?.prs.find((p) => p.number === a.number && p.from === 'pipeline')
     if (!pr) throw new Error(`${short(a.repo)} has no open pull request #${a.number} from the pipeline.`)
+  }
+  if (cmd.id === 'merge') {
+    const repo = ship.repos.find((r) => r.name === a.repo)
+    const pr = repo?.prs.find((p) => p.number === a.number)
+    if (!pr) throw new Error(`${short(a.repo)} has no open pull request #${a.number}.`)
+    // Production only changes by promoting: an update aimed at it is brought to the development branch instead.
+    if (repo.promoteFrom && pr.from === 'dependabot' && pr.into && pr.into !== repo.promoteFrom) {
+      throw new Error(`${short(a.repo)} #${a.number} is aimed at ${pr.into}, which only changes by promoting ${repo.promoteFrom}. Say "bring ${short(a.repo)} ${a.number} to ${repo.promoteFrom}" instead.`)
+    }
+    a.pipeline = pr.from === 'pipeline' || !pr.from
+  }
+  if (cmd.id === 'dependabot-bring') {
+    const repo = ship.repos.find((r) => r.name === a.repo)
+    if (!repo.promoteFrom) throw new Error(`${short(a.repo)} has no development branch to bring updates to: release.promoteFrom is not set in its config.`)
+    if (a.to && a.to !== repo.promoteFrom) throw new Error(`${short(a.repo)} brings updates to ${repo.promoteFrom}, not ${a.to}.`)
+    a.numbers = [...new Set([].concat(a.numbers ?? a.number).map(Number))]
+    delete a.number
+    delete a.to
+    for (const n of a.numbers) {
+      const pr = repo.prs.find((p) => p.number === n)
+      if (!pr || pr.from !== 'dependabot') throw new Error(`${short(a.repo)} has no open Dependabot pull request #${n}.`)
+      if (pr.into === repo.promoteFrom) throw new Error(`${short(a.repo)} #${n} is already aimed at ${repo.promoteFrom}.`)
+    }
+    if (!a.numbers.length) throw new Error('Which pull requests?')
   }
   if (cmd.id === 'send-back' && !String(a.note || '').trim()) throw new Error('Say what to change: the agents get your note.')
   return { id: cmd.id, args: a }
@@ -219,8 +264,8 @@ async function execute(cmd, ship, dispatch) {
   const spec = COMMANDS[cmd.id]
   if (spec.view) return { said: '', view: spec.view(cmd.args) }
   const [route, body] = spec.call(cmd.args)
-  await dispatch(route, body)
-  return { said: spec.said(cmd.args, ship) }
+  const done = await dispatch(route, body)
+  return { said: spec.said(cmd.args, ship, done) }
 }
 
 /**
@@ -378,6 +423,15 @@ export function holdText(reasons = []) {
   return [...byWhy].map(([why, files]) => (files.length ? `${why} (${files.slice(0, 3).join(', ')}${files.length > 3 ? ` and ${files.length - 3} more` : ''})` : why)).join('; ')
 }
 
+/** GitHub's checks on a pull request, in a word: passing, failing, running, or none. */
+export function checksOf(rollup = []) {
+  if (!rollup?.length) return 'none'
+  const words = rollup.map((c) => String(c.conclusion || c.state || c.status || '').toUpperCase())
+  if (words.some((w) => ['FAILURE', 'ERROR', 'CANCELLED', 'TIMED_OUT', 'ACTION_REQUIRED', 'STARTUP_FAILURE'].includes(w))) return 'failing'
+  if (words.some((w) => ['PENDING', 'IN_PROGRESS', 'QUEUED', 'WAITING', 'EXPECTED', 'REQUESTED', ''].includes(w))) return 'running'
+  return 'passing'
+}
+
 /** The ship as the first officer sees it: small, so it answers fast. Built from the page's state. */
 export function shipPicture(state) {
   return {
@@ -396,13 +450,15 @@ export function shipPicture(state) {
           title: pr.title,
           from: p || pr.pipeline ? 'pipeline' : by,
           branch: pr.branch || '', // the pull request's own branch
+          checks: pr.checks || 'unknown', // GitHub's checks: passing, failing, running, none
           into: pr.into || '', // the branch it merges into
           ...(p
             ? { stories: (p.stories || []).map((x) => x.number), risk: p.level, held: p.held || p.level === 'held' ? holdText(p.reasons) : '' }
             : {})
         }
       }),
-      setupFailure: r.setupFailure?.title || ''
+      setupFailure: r.setupFailure?.title || '',
+      promoteFrom: r.release?.promoteFrom || null // the development branch, where Dependabot's updates for production are brought
     })),
     crewAsks: (state.crew?.pending || []).map((p) => ({ id: p.id, text: p.text })),
     crew: (state.crew?.agents || []).filter((a) => !a.broken).map((a) => ({ id: a.id, name: a.name, station: STATIONS[a.id] || '' })),
@@ -437,7 +493,7 @@ Screens for open: ${SCREENS.join(', ')} (screen is the big screen, for the proje
 
 The crew below stand at stations on the Deck: when the captain names a station ("science", "engineering", "operations"), they mean the crew member at it, not a system. Ask a crew member something with crew-ask.
 ${spoken ? `\nThe captain spoke this; it reached you through speech recognition, which mishears names and small words ("musicians" for Musicianist, "see" for "show"). Read it as what they most likely meant, using the names below. When two readings are both likely and the difference matters, ask which they meant, in a few words.\n` : ''}
-When the captain asks a question, answer it from the ship below and give no commands. When they ask for something, give the commands and say briefly what you are doing. Showing a screen changes nothing, so when the captain most likely wants to see something, open it without asking ("free the deck" is "view the deck"). For anything that changes something, when it is unclear which system or number they mean, ask instead of guessing. Never invent pull request or story numbers. Each system lists every open pull request that is not a draft; merge and send-back work only on the pipeline's own (from: pipeline), so for one from Dependabot or a person, say it is merged on its system's screen or on GitHub. Write branch, file and system names exactly as they are (story/608-new-alerts, not "story slash 608"): your answer is shown as text and the voice says it aloud by itself.
+When the captain asks a question, answer it from the ship below and give no commands. When they ask for something, give the commands and say briefly what you are doing. Showing a screen changes nothing, so when the captain most likely wants to see something, open it without asking ("free the deck" is "view the deck"). For anything that changes something, when it is unclear which system or number they mean, ask instead of guessing. Never invent pull request or story numbers. Each system lists every open pull request that is not a draft; merge works on any of them; send-back only on the pipeline's own (from: pipeline). When asked whether one is ready, answer from its checks and whether it is held; nothing else about it is known. A Dependabot pull request aimed at production (not at the system's promoteFrom) is brought to promoteFrom with dependabot-bring, several at once in one pull request. Write branch, file and system names exactly as they are (story/608-new-alerts, not "story slash 608"): your answer is shown as text and the voice says it aloud by itself.
 
 # The ship now
 \`\`\`json
