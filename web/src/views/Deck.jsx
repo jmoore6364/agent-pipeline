@@ -55,7 +55,7 @@ function Prop({ id, color }) {
 }
 
 /** How an agent looks, from its id: the same person every time. */
-function looks(agent) {
+export function looks(agent) {
   const h = hash(agent.id)
   const skin = SKIN[(h >>> 3) % SKIN.length]
   // Darker skin gets lighter features, so every face reads on the dark deck.
@@ -110,7 +110,7 @@ function Person({ agent, legs = false, prop = true }) {
 }
 
 /** An original portrait: the person on a plate of their colour. */
-function Portrait({ agent, size = 96, dim = false }) {
+export function Portrait({ agent, size = 96, dim = false }) {
   return (
     <svg viewBox="0 0 100 100" width={size} height={size} aria-hidden="true" className={dim ? 'opacity-90' : ''}>
       <rect width="100" height="100" rx="14" fill="#16243D" />

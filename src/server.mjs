@@ -23,7 +23,8 @@ import { approvalsFor, evidenceState, noteEvidence } from './approvals.mjs'
 import { autoMergeTick, holdMerge, mergeSoon, plannedMerge, reasonText } from './automerge.mjs'
 import { baseFix, fixPrompt, startBaseFix } from './basefix.mjs'
 import { chatAgent, chatOf, clearStaleRun, closeNote, crewSummary, crewTick, decidePending, deleteAgent, eventsBetween, getAgent, listAgents, observe, onCrewEvent, postNote, runAgent, saveAgent, seedCrew } from './crew.mjs'
-import { STATIONS, askOfficer, checksOf, commsState, echoOf, hear, readComms, shipPicture } from './command.mjs'
+import { STATIONS, askOfficer, checksOf, commsState, echoOf, hear, quickMatch, readComms, shipPicture, stripWake } from './command.mjs'
+import { boardAction, endSession, findPast, hearHolo, holoState, removeMember, resetPanel, resumeSession, saveMember, session as holoSession, startSession, viewPast } from './holodeck.mjs'
 import { cleanSpeech, quietNow, speechSettings, stopEars, synthesize, transcribe, voiceFor, voiceList, voiceStatus, wakeOf, warmEars } from './voice.mjs'
 import { discordStatus, forgetToken, openThread, refreshCommands, saveToken, say, sendTest, sendTo, startDiscord, startPairing, stopDiscord } from './discord.mjs'
 import { answerMessage, chatOpening, costText, lookCap, guessRepo, lookById, lookByThread, lookRunning, lookToProposal, lookToStory, newLook, runLook, setLook } from './look.mjs'
@@ -882,6 +883,7 @@ function state() {
     plan: { ...planUsage(), tap: tapState() },
     crew: crewSummary(),
     comms: commsState(),
+    holodeck: holoState(),
     voice: (() => {
       const speech = speechSettings(settings().speech)
       return { ...voiceStatus(), voices: voiceList(), speech, quiet: quietNow(speech) }
@@ -1302,6 +1304,12 @@ function logHeard(entry) {
   } catch {}
 }
 
+/** What the ship and the Holodeck panel said lately, to tell their voices coming back from the captain's. */
+function spokenLately() {
+  const panel = (holoSession()?.messages || []).filter((m) => m.from !== 'you' && m.text).map((m) => ({ ...m, from: 'ship' }))
+  return [...readComms().messages, ...panel]
+}
+
 async function heardAloud(pcm, mode) {
   const out = await heardAloudInner(pcm, mode)
   logHeard({ mode, text: out.text, ms: out.ms, seconds: Math.round((pcm.length / 32000) * 10) / 10, outcome: out.heard ? 'acted' : out.awake ? 'woke' : out.echo ? 'echo' : out.paused ? 'paused' : out.text ? 'no wake word' : 'nothing' })
@@ -1311,11 +1319,11 @@ async function heardAloud(pcm, mode) {
 async function heardAloudInner(pcm, mode) {
   // The ship's own names, so Whisper hears "Musicianist", not "musicians".
   const crew = listAgents().filter((a) => !a.broken)
-  const hints = ['Captain to bridge', 'Computer', ...repos().map((r) => shortName(r.name)), ...crew.map((a) => a.name), ...crew.map((a) => STATIONS[a.id])]
+  const hints = ['Captain to bridge', 'Computer', ...repos().map((r) => shortName(r.name)), ...crew.map((a) => a.name), ...crew.map((a) => STATIONS[a.id]), ...holoState().panel.map((m) => m.call)]
   const { text = '', ms = 0 } = await transcribe(pcm, hints)
   if (PHANTOM.test(text)) return { text: '', ms }
   // The ship's own words, back through the speakers: never a command.
-  if (echoOf(text, readComms().messages)) return { text, ms, heard: false, echo: true }
+  if (echoOf(text, spokenLately())) return { text, ms, heard: false, echo: true }
   // No one gives five spoken commands in twenty seconds: something is feeding the mic. Stop listening.
   const now = Date.now()
   while (heardTimes.length && heardTimes[0] < now - 20_000) heardTimes.shift()
@@ -1327,7 +1335,7 @@ async function heardAloudInner(pcm, mode) {
     const woke = wakeOf(text)
     if (!woke) return { text, ms, heard: false }
     if (!woke.rest || PHANTOM.test(woke.rest)) return { text, ms, heard: false, awake: true }
-    if (echoOf(woke.rest, readComms().messages)) return { text, ms, heard: false, echo: true }
+    if (echoOf(woke.rest, spokenLately())) return { text, ms, heard: false, echo: true }
     heardTimes.push(now)
     return { text, ms, heard: true, reply: await command(woke.rest, { spoken: true }) }
   }
@@ -1461,6 +1469,22 @@ async function command(text, { spoken = false } = {}) {
     const out = await handle('POST', new URL(pathname, 'http://local'), body)
     pushState()
     return out
+  }
+  const plain = stripWake(text).toLowerCase().replace(/[.!?]+$/, '').trim()
+  // Looking at a past session: "close it" puts it away.
+  if (holoState().viewing && /^(close|leave|exit|done with)(?: the| this| that)?(?: past)?(?: session| it| that| one)?$/.test(plain)) {
+    viewPast(null, { changed: pushState })
+    return { from: 'holodeck', text: 'Closed.', at: new Date().toISOString(), holo: true }
+  }
+  // Starting, opening or resuming a session is for the ship, even during one.
+  const forShip = /^holodeck-/.test(quickMatch(plain, repos().map((r) => ({ name: r.name })))?.id || '')
+  // In a Holodeck session, what is said is for the panel, unless it was meant for the ship.
+  if (holoSession() && !forShip) {
+    const out = await hearHolo(text, { changed: pushState })
+    if (!out.ship) {
+      pushState()
+      return { from: 'holodeck', text: out.said || 'The panel is answering.', at: new Date().toISOString(), holo: true, ...(out.ended ? { view: { screen: 'screen' } } : {}) }
+    }
   }
   const officer = getAgent('crew-lead')?.name || 'First officer'
   const ship = shipPicture(state())
@@ -1702,6 +1726,29 @@ async function handle(method, url, body) {
       return crewAction(body)
     case 'POST /api/command':
       return command(String(body.text || ''))
+    case 'POST /api/holodeck/start':
+      return startSession({ repo: findRepo(body.repo).name, topic: body.topic }, { changed: pushState })
+    case 'POST /api/holodeck/say':
+      return hearHolo(String(body.text || ''), { changed: pushState })
+    case 'POST /api/holodeck/board':
+      return boardAction({ action: body.action, board: body.board, version: body.version }, { changed: pushState })
+    case 'POST /api/holodeck/past': {
+      // Open a past session read-only, resume it, or close it; by id, or found by system and topic.
+      const id = body.id || (body.action === 'close' ? null : findPast({ repo: body.repo, topic: body.topic }).id)
+      if (body.action === 'resume') return resumeSession(id, { changed: pushState })
+      viewPast(body.action === 'close' ? null : id, { changed: pushState })
+      return body.action === 'close' ? { ok: true } : holoState().past.find((p) => p.id === id)
+    }
+    case 'POST /api/holodeck/end':
+      endSession()
+      pushState()
+      return { ok: true }
+    case 'POST /api/holodeck/panel':
+      if (body.action === 'remove') removeMember(String(body.id || ''))
+      else if (body.action === 'reset') resetPanel()
+      else saveMember(body.member || {}, { isNew: Boolean(body.isNew) })
+      pushState()
+      return holoState().panel
     case 'POST /api/voice':
       // Starting the ears ahead of the first word keeps the first command quick; stopping frees the GPU.
       if (body.action === 'warm') {

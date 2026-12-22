@@ -4,19 +4,24 @@ import { post } from './api.js'
 import { Button, Dot } from './ui.jsx'
 import { chime, claim, hush, onSpeaking, onSpeechProblem, openMic, outputs, say, sendUtterance, setSpeakerId, setVoiceOn, speakerId, voiceOn } from './voice.js'
 
-const SCREENS = new Set(['bridge', 'system', 'deck', 'queue', 'approvals', 'agents', 'crew', 'skills', 'memory', 'proposals', 'usage', 'evals', 'runs', 'limits', 'screen'])
+const SCREENS = new Set(['bridge', 'system', 'deck', 'queue', 'approvals', 'agents', 'crew', 'skills', 'memory', 'proposals', 'usage', 'evals', 'runs', 'limits', 'screen', 'holodeck'])
 
 /**
  * The comms bar along the bottom of every screen: what you said, what the ship said back,
  * and Confirm or Cancel when it read something back. `go` moves the page when a reply says to.
  */
-export default function Comms({ comms, crew, voice, fail, go, big = false }) {
+export default function Comms({ comms, crew, voice, holodeck, fail, go, big = false }) {
   const [text, setText] = useState('')
   const [open, setOpen] = useState(false)
   const [sending, setSending] = useState(false)
   const input = useRef(null)
   const messages = comms?.messages || []
-  const lastReplyAt = messages.filter((m) => m.from === 'ship').at(-1)?.at ?? null
+  const holo = holodeck?.session || null
+  const panelSaid = (holo?.messages || []).filter((m) => m.from !== 'you' && m.text)
+  // The latest answer, from the ship or the Holodeck panel: the conversation goes on after it.
+  const lastReplyAt = [messages.filter((m) => m.from === 'ship').at(-1)?.at, panelSaid.at(-1)?.at].filter(Boolean).sort().at(-1) ?? null
+  // While the panel is still talking or drawing, the conversation stays open between speakers.
+  const panelBusy = Boolean(holo?.busy || holo?.drawing)
   const pending = comms?.pending || null
   const thinking = Boolean(comms?.busy)
 
@@ -34,6 +39,23 @@ export default function Comms({ comms, crew, voice, fail, go, big = false }) {
     if (last.view && SCREENS.has(last.view.screen)) go(last.view)
     if (last.text && last.text !== 'On screen.') say(last.text, 'crew-lead')
   }, [comms, messages, go])
+
+  // The Holodeck panel speaks in their own voices; the chair in the first officer's.
+  const heardPanel = useRef(null)
+  useEffect(() => {
+    const keys = panelSaid.map((m) => `${holo.id} ${m.at} ${m.from}`)
+    if (heardPanel.current === null) {
+      heardPanel.current = new Set(keys) // already said when the page opened
+      return
+    }
+    for (const [i, m] of panelSaid.entries()) {
+      if (heardPanel.current.has(keys[i])) continue
+      heardPanel.current.add(keys[i])
+      // A resumed session brings back its whole conversation: only what was just said is spoken.
+      if (Date.now() - Date.parse(m.at) > 60000) continue
+      say(m.text, m.from === 'chair' ? 'crew-lead' : m.from)
+    }
+  }, [holodeck]) // eslint-disable-line react-hooks/exhaustive-deps
 
   // "/" from anywhere puts you on the line, as long as you are not typing somewhere else.
   useEffect(() => {
@@ -106,7 +128,7 @@ export default function Comms({ comms, crew, voice, fail, go, big = false }) {
             </Button>
           </div>
         )}
-        <VoiceBar voice={voice} crew={crew} fail={fail} go={go} replyAt={lastReplyAt} waiting={Boolean(pending)} big />
+        <VoiceBar voice={voice} crew={crew} fail={fail} go={go} replyAt={lastReplyAt} waiting={Boolean(pending)} keepTalking={panelBusy} big />
       </section>
     )
   }
@@ -144,7 +166,7 @@ export default function Comms({ comms, crew, voice, fail, go, big = false }) {
           </Button>
         </div>
       )}
-      <VoiceBar voice={voice} crew={crew} fail={fail} go={go} replyAt={lastReplyAt} waiting={Boolean(pending)} />
+      <VoiceBar voice={voice} crew={crew} fail={fail} go={go} replyAt={lastReplyAt} waiting={Boolean(pending)} keepTalking={panelBusy} />
       <form
         className="mt-2.5 flex gap-2"
         onSubmit={(e) => {
@@ -185,7 +207,7 @@ const ANSWER_WAIT_MS = 120000
  * "Captain to bridge"; holding Talk (or the ` key) acts on anything said while held.
  * What was heard shows as a caption, so you can see it understood before it acts.
  */
-function VoiceBar({ voice, crew, fail, go, replyAt, waiting = false, big = false }) {
+function VoiceBar({ voice, crew, fail, go, replyAt, waiting = false, keepTalking = false, big = false }) {
   const [listening, setListening] = useState(false)
   const [level, setLevel] = useState(0)
   const [talking, setTalking] = useState(false)
@@ -203,6 +225,10 @@ function VoiceBar({ voice, crew, fail, go, replyAt, waiting = false, big = false
   useEffect(() => {
     waitingRef.current = waiting
   }, [waiting])
+  const keepRef = useRef(keepTalking)
+  useEffect(() => {
+    keepRef.current = keepTalking
+  }, [keepTalking])
   const followUp = useCallback(() => {
     if (!mic.current || Date.now() > talkUntil.current) return
     const wait = waitingRef.current ? CONFIRM_FOLLOW_MS : FOLLOW_MS
@@ -211,6 +237,12 @@ function VoiceBar({ voice, crew, fail, go, replyAt, waiting = false, big = false
     clearTimeout(followTimer.current)
     followTimer.current = setTimeout(() => {
       if (Date.now() < awakeUntil.current) return // a follow-up started it again
+      setCaption((c) => (c?.kind === 'awake' ? null : c))
+      // The Holodeck panel has more to say: the next of them opens the window again.
+      if (keepRef.current) {
+        talkUntil.current = Date.now() + ANSWER_WAIT_MS
+        return
+      }
       talkUntil.current = 0
       setCaption((c) => (c?.kind === 'awake' ? null : c))
     }, wait + 100)

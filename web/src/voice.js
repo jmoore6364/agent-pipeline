@@ -158,6 +158,15 @@ const queue = []
 let current = null // { audio, url }
 const listeners = new Set()
 const notify = (on) => listeners.forEach((fn) => fn(on))
+// Who is talking right now ('ship', a crew id, a Holodeck specialist's id), or null.
+const voices = new Set()
+const nowSpeaking = (who) => voices.forEach((fn) => fn(who))
+
+/** Calls fn(who) as each clip starts, and fn(null) when the ship falls quiet. */
+export function onSpeaker(fn) {
+  voices.add(fn)
+  return () => voices.delete(fn)
+}
 
 /** Whether this screen speaks: on unless switched off here (each screen decides for itself). */
 export const voiceOn = () => localStorage.getItem('ship-speak') !== '0'
@@ -240,6 +249,7 @@ export function hush() {
     URL.revokeObjectURL(current.url)
     current = null
     notify(false)
+    nowSpeaking(null)
   }
 }
 
@@ -251,6 +261,7 @@ async function playNext() {
   const done = () => {
     if (current?.url) URL.revokeObjectURL(current.url)
     current = null
+    if (!queue.length) nowSpeaking(null)
     // A moment of quiet before listening again: Bluetooth and HDMI audio lag well behind the page,
     // so the end of the ship's sentence is still coming out of the speaker after it has ended here.
     setTimeout(() => (current ? null : notify(false)), 1200)
@@ -271,6 +282,7 @@ async function playNext() {
     const sink = speakerId()
     if (sink && current.audio.setSinkId) await current.audio.setSinkId(sink).catch(() => setSpeakerId(''))
     await current.audio.play()
+    nowSpeaking(who)
     problems.forEach((fn) => fn(null))
   } catch (error) {
     const why = error.name === 'NotAllowedError' ? 'Chrome holds back sound until you click this page once. Click anywhere, and the ship will speak.' : `The ship could not speak: ${error.message}`

@@ -1,0 +1,817 @@
+// The Holodeck: a design session with a panel of specialists.
+//
+// You pick a system (repo) and a topic, and the panel talks it through with you:
+// an architect, a systems engineer, a senior engineer, a designer and a product
+// lead, each working under one of the crew's department heads. A board in the
+// middle shows the design as HTML diagrams the panel draws. A drawing goes on the
+// board only when you say yes, and every version is kept.
+//
+// Each turn, a quick step picks who should answer (one to three of them, not all
+// five); they answer in turn, each hearing the ones before. Those who may read the
+// code do, read-only. Wrapping up writes a design note on this computer, hands each
+// head the decisions that are theirs, and adds the stories agreed as proposals,
+// which reach GitHub only when you approve them.
+//
+// One session is open at a time. It lives in memory and is saved on every change.
+
+import { randomBytes } from 'node:crypto'
+import { existsSync, mkdirSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
+import path from 'node:path'
+import { HOME, agentEnv, readJson, record, repos, runAsync, takeSlot, writeJson } from './core.mjs'
+import { MODELS, board as crewBoard, getAgent, postNote, slug } from './crew.mjs'
+import { addProposals } from './knowledge.mjs'
+import { stripWake } from './command.mjs'
+import { closest, flat } from './hearing.mjs'
+
+export const HOLO_DIR = path.join(HOME, 'holodeck')
+const PANEL_FILE = path.join(HOLO_DIR, 'panel.json')
+const SESSION_FILE = path.join(HOLO_DIR, 'session.json')
+const ARCHIVE_DIR = path.join(HOLO_DIR, 'sessions')
+export const NOTES_DIR = path.join(HOLO_DIR, 'notes')
+
+/** The department heads a specialist can work under: the crew's stations. */
+export const HEADS = { 'setup-doctor': 'Systems', 'base-keeper': 'Engineering', steward: 'Operations', triage: 'Science', 'crew-lead': 'First officer' }
+
+export const PANEL_SEED = [
+  {
+    id: 'architect',
+    name: 'Architect',
+    call: 'Iris',
+    head: 'setup-doctor',
+    reads: true,
+    role: 'You are the architect. You own the shape of the system: its parts, their boundaries, how data and requests move between them, and the trade-offs behind each choice. You draw most of the boards. Push for the simplest design that will hold up, and name what it costs.'
+  },
+  {
+    id: 'systems-engineer',
+    name: 'Systems engineer',
+    call: 'Max',
+    head: 'setup-doctor',
+    reads: true,
+    role: 'You are the systems engineer. You think about where it runs: environments, deployment, configuration and secrets, queues and jobs, failure and recovery, monitoring, limits and cost. Ask what happens when a part is slow or down.'
+  },
+  {
+    id: 'senior-engineer',
+    name: 'Senior engineer',
+    call: 'Theo',
+    head: 'base-keeper',
+    reads: true,
+    role: 'You are the senior engineer. You know the code as it is today. Ground the discussion in the real files, name what would have to change, the size of the work and its risks: migrations, tests, edge cases. Say when an idea fights the existing code.'
+  },
+  {
+    id: 'designer',
+    name: 'Designer',
+    call: 'Juno',
+    head: 'triage',
+    reads: true,
+    role: "You are the designer. You speak for the people using it: what they see, what they do step by step, what confuses them, empty and error states, accessibility. Turn talk of systems back into the user's experience."
+  },
+  {
+    id: 'product-lead',
+    name: 'Product lead',
+    call: 'Ruth',
+    head: 'steward',
+    reads: false,
+    role: 'You are the product lead. You keep the session on what matters: the problem, who has it, what done looks like, what is in and out of scope, and the order to build it in. Cut scope when it grows, and turn agreements into stories.'
+  }
+]
+
+const newId = () => randomBytes(5).toString('hex')
+const now = () => new Date().toISOString()
+const short = (name) => String(name || '').split('/').pop()
+
+// ---------------------------------------------------------------- the panel
+
+/** Fills in and checks a specialist; throws with a sentence a person can act on. */
+export function cleanMember(m) {
+  const name = String(m.name || '').trim().slice(0, 40)
+  if (!name) throw new Error('Give the specialist a name.')
+  const id = m.id || slug(name)
+  if (!id) throw new Error('The name needs at least one letter or digit.')
+  if (id in HEADS) throw new Error(`${name} would share an id with a crew member: pick another name.`)
+  const role = String(m.role || '').trim()
+  if (!role) throw new Error('Say what the specialist brings to a design session.')
+  // The first name they answer to ("Iris, what about the database?"); the seed's when none was given.
+  const call = String(m.call ?? PANEL_SEED.find((x) => x.id === id)?.call ?? '').trim().replace(/[^\p{L}' -]/gu, '').slice(0, 20)
+  if (/^(computer|captain|chair|you)$/i.test(call)) throw new Error(`${call} is taken by the ship: pick another name.`)
+  return {
+    id,
+    name,
+    call,
+    head: m.head in HEADS ? m.head : 'crew-lead',
+    model: MODELS.includes(m.model) ? m.model : 'claude-sonnet-5-5',
+    reads: m.reads !== false,
+    enabled: m.enabled !== false,
+    role: role.slice(0, 4000)
+  }
+}
+
+export function panel() {
+  const saved = readJson(PANEL_FILE, null)
+  return (saved || PANEL_SEED).map((m) => {
+    try {
+      return cleanMember(m)
+    } catch {
+      return null
+    }
+  }).filter(Boolean)
+}
+
+const savePanel = (list) => {
+  mkdirSync(HOLO_DIR, { recursive: true })
+  writeJson(PANEL_FILE, list)
+}
+
+/** Saves a specialist, new or changed. */
+export function saveMember(input, { isNew = false } = {}) {
+  const list = panel()
+  const m = cleanMember(isNew ? { ...input, id: undefined } : input)
+  const at = list.findIndex((x) => x.id === m.id)
+  if (isNew && at >= 0) throw new Error(`There is already a specialist called ${m.name}.`)
+  const twin = m.call && list.find((x) => x.id !== m.id && x.call?.toLowerCase() === m.call.toLowerCase())
+  if (twin) throw new Error(`${twin.name} is already called ${m.call}: pick another name.`)
+  if (!isNew && at < 0) throw new Error(`No specialist called ${input.id}.`)
+  if (at >= 0) list[at] = m
+  else list.push(m)
+  savePanel(list)
+  return m
+}
+
+export function removeMember(id) {
+  const list = panel()
+  if (list.length <= 1) throw new Error('The panel needs at least one specialist.')
+  savePanel(list.filter((m) => m.id !== id))
+}
+
+/** Puts the panel back as it started. */
+export function resetPanel() {
+  savePanel(PANEL_SEED.map(cleanMember))
+}
+
+// ---------------------------------------------------------------- the session
+
+let S // the open session, or null
+function load() {
+  if (S !== undefined) return S
+  S = readJson(SESSION_FILE, null)
+  // Read from disk means the server started again: nothing it was doing is still going.
+  if (S) Object.assign(S, { busy: null, drawing: null, waiting: [] })
+  return S
+}
+const save = () => {
+  mkdirSync(HOLO_DIR, { recursive: true })
+  writeJson(SESSION_FILE, S)
+}
+
+/** For tests: forget what is in memory, so the next read comes from disk. */
+export const _reset = () => {
+  S = undefined
+}
+
+/** The open session, or null. */
+export const session = () => load()
+
+/** Who someone in the transcript is, by id. */
+/** "Iris (Architect)", or the role alone for a specialist with no name. */
+export const label = (m) => (m.call ? `${m.call} (${m.name})` : m.name)
+const whoName = (id) => (id === 'you' ? 'Captain' : id === 'chair' ? 'Chair' : (panel().find((m) => m.id === id) && label(panel().find((m) => m.id === id))) || id)
+
+/** What the page shows: the panel, with their heads, and the session as it stands. */
+export function holoState() {
+  const s = load()
+  const crewNames = Object.fromEntries(Object.keys(HEADS).map((id) => [id, getAgent(id)?.name || HEADS[id]]))
+  return {
+    panel: panel().map((m) => ({ ...m, headName: crewNames[m.head], station: HEADS[m.head] })),
+    session: s && {
+      id: s.id,
+      repo: s.repo,
+      topic: s.topic,
+      startedAt: s.startedAt,
+      busy: s.busy,
+      drawing: s.drawing,
+      messages: s.messages.slice(-80),
+      boards: s.boards.map((b) => ({ id: b.id, title: b.title, versions: b.versions.length, at: b.at, html: b.versions[b.at]?.html || '', by: b.versions[b.at]?.by || '', why: b.versions[b.at]?.why || '' })),
+      shown: s.shown,
+      proposal: s.proposal,
+      wrap: s.wrap
+    },
+    past: pastSessions().filter((p) => p.id !== s?.id),
+    // The past session being looked at: whole, since the page shows its boards.
+    viewing: (() => {
+      if (!viewing) return null
+      try {
+        return pastSession(viewing)
+      } catch {
+        viewing = null
+        return null
+      }
+    })()
+  }
+}
+
+/** Opens a session on a system and topic; one that was open is put away first. */
+export function startSession({ repo, topic }, hooks = {}) {
+  const r = repos().find((x) => x.name === repo)
+  if (!r) throw new Error(`There is no system called ${repo || '(none given)'}.`)
+  const what = String(topic || '').trim().slice(0, 200)
+  if (!what) throw new Error('Say what the session is about.')
+  if (!panel().some((m) => m.enabled)) throw new Error('Every specialist is switched off: turn one on first.')
+  if (load()) endSession()
+  viewing = null
+  S = { id: newId(), repo: r.name, topic: what, startedAt: now(), messages: [], boards: [], shown: null, proposal: null, busy: null, drawing: null, wrap: null, waiting: [] }
+  save()
+  turn({ opening: true }, hooks)
+  return holoState().session
+}
+
+/** Ends the session: kept on disk among the past ones, and no longer open. */
+export function endSession() {
+  const s = load()
+  if (!s) return null
+  mkdirSync(ARCHIVE_DIR, { recursive: true })
+  // Resumed and ended again, a session keeps its one file.
+  for (const f of archiveFiles().filter((f) => f.endsWith(`-${s.id}.json`))) rmSync(path.join(ARCHIVE_DIR, f), { force: true })
+  writeJson(path.join(ARCHIVE_DIR, `${s.startedAt.slice(0, 10)}-${slug(short(s.repo))}-${slug(s.topic)}-${s.id}.json`), { ...s, endedAt: now(), busy: null, drawing: null, waiting: [] })
+  S = null
+  save()
+  return s
+}
+
+// ---------------------------------------------------------------- past sessions
+
+const archiveFiles = () => (existsSync(ARCHIVE_DIR) ? readdirSync(ARCHIVE_DIR).filter((f) => f.endsWith('.json')) : [])
+
+// file name -> summary; a file is read once, not on every look at the state.
+const summaries = new Map()
+
+/** The sessions that have ended, newest first: what each was, not its boards. */
+export function pastSessions() {
+  const files = archiveFiles()
+  for (const f of summaries.keys()) if (!files.includes(f)) summaries.delete(f)
+  for (const f of files) {
+    if (summaries.has(f)) continue
+    const s = readJson(path.join(ARCHIVE_DIR, f), null)
+    if (!s?.id) continue
+    summaries.set(f, {
+      id: s.id,
+      repo: s.repo,
+      topic: s.topic,
+      startedAt: s.startedAt,
+      endedAt: s.endedAt || '',
+      boards: s.boards.length,
+      said: s.messages.filter((m) => m.text).length,
+      wrapped: Boolean(s.wrap),
+      speakers: [...new Set(s.messages.map((m) => m.from).filter((f) => f !== 'you' && f !== 'chair'))]
+    })
+  }
+  return [...summaries.values()].sort((a, b) => (b.endedAt || b.startedAt).localeCompare(a.endedAt || a.startedAt))
+}
+
+/** A past session, whole. */
+export function pastSession(id) {
+  const f = archiveFiles().find((x) => x.endsWith(`-${id}.json`))
+  if (!f) throw new Error('That session is gone.')
+  return readJson(path.join(ARCHIVE_DIR, f), null)
+}
+
+/** The newest past session on a system (any, if none named) whose topic shares words with what was said. */
+export function findPast({ repo, topic } = {}) {
+  const words = (t) => String(t || '').toLowerCase().match(/[a-z0-9]{3,}/g) || []
+  const want = words(topic).filter((w) => !['the', 'session', 'about', 'one', 'last', 'latest'].includes(w))
+  const all = pastSessions().filter((p) => !repo || p.repo === repo || short(p.repo) === short(repo))
+  const hit = want.length ? all.find((p) => want.some((w) => words(p.topic).includes(w))) : all[0]
+  if (!hit) throw new Error(`There is no past Holodeck session${repo ? ` on ${short(repo)}` : ''}${want.length ? ` about ${topic}` : ''}.`)
+  return hit
+}
+
+// The past session on screen, if one is: the page shows it read-only.
+let viewing = null
+
+/** Shows a past session read-only, or closes it (null). */
+export function viewPast(id, hooks = {}) {
+  if (id) pastSession(id) // throws when it is gone
+  viewing = id || null
+  hooks.changed?.()
+  return viewing
+}
+
+/**
+ * Makes a past session the open one again, with its boards and conversation, so it
+ * goes on where it stopped. A session that was open is put away first.
+ */
+export function resumeSession(id, hooks = {}) {
+  const past = pastSession(id)
+  if (load()?.id === id) return holoState().session
+  if (load()) endSession()
+  S = { ...past, endedAt: undefined, busy: null, drawing: null, waiting: [], proposal: null, resumedAt: now() }
+  delete S.endedAt
+  S.messages.push({ from: 'chair', text: `Resuming "${S.topic}" from ${S.startedAt.slice(0, 10)}. Where were we?`, at: now(), resumed: true })
+  save()
+  viewing = null
+  hooks.changed?.()
+  return holoState().session
+}
+
+const say = (from, text, extra = {}) => {
+  S.messages.push({ from, text: String(text || '').trim().slice(0, 4000), at: now(), ...extra })
+  save()
+}
+
+// ---------------------------------------------------------------- what the captain says
+
+const YES = /^(yes|yeah|yep|sure|ok(ay)?|do it|go ahead|put it up|put it on the board|apply( it)?|approved?|looks good|make it so)\b/
+const NO = /^(no|nope|not yet|scrap (it|that)|reject( it)?|leave it|don'?t)\b/
+const BACK = /^(go back|undo|previous version|back one|revert( that)?)\b/
+// Anywhere in a short sentence: "guess we can wrap up", "ok let's end the session".
+const WRAP = /\b(wrap (it |this |things )?up|sum (it |this )?up|summari[sz]e (it|this|the session)|close (it|this) out)\b/
+const END = /\b(end|close|leave|exit|finish) (the |this )?(session|holodeck|meeting)\b/
+const short_ = (t, n) => t.split(/\s+/).length <= n
+const SHOW = /^(?:show|open|switch to|go to|bring up|pull up)(?: me)?(?: the)? (.+?)(?: board| tab| diagram| one)?$/
+
+/** Where a board's title best matches what was said, if it does. */
+function boardByWords(words, boards) {
+  const w = String(words).toLowerCase()
+  return boards.find((b) => b.title.toLowerCase() === w) || boards.find((b) => b.title.toLowerCase().includes(w) || w.includes(b.title.toLowerCase())) || null
+}
+
+/** A specialist named at the start ("Iris, …", "Designer, what does the user see?"), if any. */
+function addressed(text, members) {
+  const t = text.toLowerCase()
+  const byRole = members.filter((m) => {
+    const names = [m.name.toLowerCase(), m.name.toLowerCase().split(' ')[0]]
+    if (m.call) names.push(m.call.toLowerCase())
+    return names.some((n) => n.length >= 3 && (t.startsWith(n) || t.startsWith(`${n},`) || new RegExp(`\\b(ask|over to|what does|what do you think,?|and) (the )?${n}\\b`).test(t)))
+  })
+  if (byRole.length) return byRole
+  // A name as Whisper heard it ("Juneau, …" for Juno): the first word, matched by sound.
+  const calls = members.filter((m) => m.call).map((m) => m.call)
+  const first = /^([\p{L}']+),/u.exec(t)?.[1] // only when said as an address, with a pause after it
+  // By spelling, then by sound: the first letter and the consonants ("Juneau" and "Juno" are both "jn").
+  const bones = (w) => flat(w).slice(0, 1) + flat(w).slice(1).replace(/[aeiouy]/g, '')
+  const alike = first ? calls.filter((c) => bones(c) === bones(first)) : []
+  const heard = first && (closest(first, calls) || (alike.length === 1 ? alike[0] : null))
+  return heard ? members.filter((m) => m.call === heard) : []
+}
+
+/**
+ * Something the captain said in the session. Controls (yes, go back, show a board,
+ * wrap up, end) act at once; anything else is a turn for the panel. Returns
+ * { said } for the comms bar, or { ship: true } when it was meant for the ship.
+ */
+export async function hearHolo(raw, hooks = {}) {
+  const s = load()
+  if (!s) throw new Error('No Holodeck session is open.')
+  // Without the wake words: "Computer, yes, put it up" is a yes, "Computer, designer, …" names the designer.
+  const text = stripWake(String(raw || '')).trim().slice(0, 2000)
+  const t = text.toLowerCase().replace(/[.!?]+$/, '').trim()
+  if (!t) return { said: '' }
+  const changed = () => hooks.changed?.()
+
+  if (s.proposal && YES.test(t) && t.split(' ').length <= 6) {
+    say('you', text)
+    applyProposal()
+    changed()
+    return { said: `"${s.boards.find((b) => b.id === s.shown)?.title}" is on the board.` }
+  }
+  if (s.proposal && NO.test(t) && t.split(' ').length <= 4) {
+    say('you', text)
+    S.proposal = null
+    save()
+    changed()
+    return { said: 'Left off the board. Say what to change.' }
+  }
+  if (BACK.test(t)) {
+    say('you', text)
+    const b = s.boards.find((x) => x.id === s.shown)
+    if (!b || b.at === 0) return { said: 'That is the first version.' }
+    b.at -= 1
+    save()
+    changed()
+    return { said: `Back to version ${b.at + 1} of "${b.title}".` }
+  }
+  let m
+  if ((m = SHOW.exec(t)) && s.boards.length) {
+    const b = boardByWords(m[1], s.boards)
+    if (b) {
+      S.shown = b.id
+      save()
+      changed()
+      return { said: `"${b.title}" is on the board.` }
+    }
+  }
+  if (WRAP.test(t) && short_(t, 10) && !END.test(t)) {
+    say('you', text)
+    wrapUp(hooks)
+    return { said: 'Wrapping up: the chair is writing the design note.' }
+  }
+  if (END.test(t) && short_(t, 10)) {
+    endSession()
+    changed()
+    return { said: 'The session is closed. Its note and boards are kept.', ended: true }
+  }
+
+  say('you', text)
+  changed()
+  if (s.busy) {
+    // The panel is still talking: this is answered when they finish.
+    S.waiting.push(text)
+    save()
+    return { said: '' }
+  }
+  const picked = await pick(text, hooks)
+  if (picked.ship) {
+    S.messages.pop()
+    save()
+    changed()
+    return { ship: true }
+  }
+  turn({ speakers: picked.speakers }, hooks)
+  return { said: '' }
+}
+
+// ---------------------------------------------------------------- running a model
+
+/** Runs one specialist (or the chair, or the picker) and returns its structured answer. */
+async function ask({ model, prompt, schema, cwd, reads, budget = 1, who }) {
+  let release = null
+  try {
+    while (!(release = takeSlot())) await new Promise((r) => setTimeout(r, 2000))
+    const args = ['-p', '--output-format', 'json', '--json-schema', JSON.stringify(schema), '--permission-mode', 'dontAsk', '--max-budget-usd', String(budget), '--model', model]
+    if (reads) args.push('--tools', 'Read,Glob,Grep', '--allowedTools', 'Read,Glob,Grep')
+    else args.push('--tools', '')
+    const result = await runAsync('claude', args, { cwd: cwd || HOLO_DIR, input: prompt, baseEnv: agentEnv(), timeoutMs: 6 * 60 * 1000 })
+    let parsed
+    try {
+      parsed = JSON.parse(result.stdout)
+    } catch {
+      throw new Error(`${who} returned nothing: ${result.out.trim().split('\n').slice(-2).join(' ')}`)
+    }
+    record(parsed.total_cost_usd || 0)
+    if (parsed.is_error || !parsed.structured_output) throw new Error(`${who} could not answer: ${String(parsed.result || parsed.subtype).slice(0, 200)}`)
+    return parsed.structured_output
+  } finally {
+    release?.()
+  }
+}
+
+// Tests replace the model with their own.
+let runModel = ask
+export const _useModel = (fn) => {
+  runModel = fn || ask
+}
+
+const repoPath = (name) => repos().find((r) => r.name === name)?.path
+
+// ---------------------------------------------------------------- who answers
+
+const PICK_SCHEMA = {
+  type: 'object',
+  required: ['speakers', 'ship'],
+  properties: {
+    speakers: { type: 'array', items: { type: 'string' }, description: 'Ids of the specialists who should answer, most relevant first: one to three.' },
+    ship: { type: 'boolean', description: 'True only when the captain is giving the ship a command that has nothing to do with this session (open a screen, start a runner, merge a pull request).' }
+  }
+}
+
+/** Who should answer: those named, or the ones the picker chooses. */
+async function pick(text, hooks) {
+  const members = panel().filter((m) => m.enabled)
+  const named = addressed(text, members)
+  if (named.length) return { speakers: named.map((m) => m.id), ship: false }
+  try {
+    const out = await runModel({
+      who: 'The picker',
+      model: 'claude-haiku-5-5',
+      budget: 0.2,
+      schema: PICK_SCHEMA,
+      prompt: `A design session on ${short(S.repo)} about "${S.topic}". The panel:\n${members.map((m) => `- ${m.id}${m.call ? ` (${m.call})` : ''}: ${m.role.split('.')[0]}.`).join('\n')}\n\nThe last few things said:\n${S.messages.slice(-6).map((x) => `${whoName(x.from)}: ${x.text}`).join('\n')}\n\nThe captain just said: "${text}"\n\nPick who should answer, one to three, most relevant first. Pick only those with something of their own to add; a quick question needs one. Use the ids above.`
+    })
+    const ids = (out.speakers || []).filter((id) => members.some((m) => m.id === id)).slice(0, 3)
+    return { speakers: ids.length ? ids : [members[0].id], ship: Boolean(out.ship) }
+  } catch {
+    return { speakers: [members[0].id], ship: false }
+  }
+}
+
+// ---------------------------------------------------------------- a turn
+
+const TALK_SCHEMA = {
+  type: 'object',
+  required: ['say', 'draw_board', 'draw_change'],
+  properties: {
+    say: { type: 'string', description: 'What you say aloud to the room: one to four sentences, spoken, no markdown, no lists.' },
+    draw_board: { type: 'string', description: 'The title of a board to draw or redraw (an existing title to change it, a new one to add it), or empty when nothing needs drawing.' },
+    draw_change: { type: 'string', description: 'What the drawing should show or change, in a sentence or two; empty when draw_board is.' }
+  }
+}
+
+/** What a specialist knows coming in: its head and the notes the head has left about this system. */
+function headBrief(m) {
+  const head = getAgent(m.head)
+  const name = head?.name || HEADS[m.head]
+  const notes = crewBoard()
+    .filter((n) => n.from === m.head && (!n.repo || short(n.repo) === short(S.repo)))
+    .slice(-8)
+    .map((n) => `- ${n.says}`)
+  return `You work under ${name}, the ship's ${HEADS[m.head]} head${head ? `, whose job is: ${head.body.split('\n').find((l) => l.trim())?.replace(/^[#\-\s]+/, '').slice(0, 200)}` : ''}. What you decide here is reported to them.${notes.length ? `\nWhat ${name} has noted about this system lately:\n${notes.join('\n')}` : ''}`
+}
+
+const transcript = (n = 30) => S.messages.slice(-n).map((x) => `${whoName(x.from)}: ${x.text}`).join('\n\n')
+
+function boardsBrief() {
+  if (!S.boards.length) return 'The board is empty: nothing has been drawn yet.'
+  const shown = S.boards.find((b) => b.id === S.shown)
+  return `Boards so far: ${S.boards.map((b) => `"${b.title}" (version ${b.at + 1} of ${b.versions.length})`).join(', ')}.${shown ? `\nOn the board now, "${shown.title}". Its HTML, which you can read to see what it shows:\n${shown.versions[shown.at].html.slice(0, 12000)}` : ''}${S.proposal ? `\nWaiting for the captain's yes: ${whoName(S.proposal.by)}'s drawing "${S.proposal.title}" (${S.proposal.why}).` : ''}`
+}
+
+function talkPrompt(m, { opening, others }) {
+  return `You are ${m.call ? `${m.call}, the ${m.name.toLowerCase()}` : m.name}, on a design panel in the ship's Holodeck: a working session with the captain (the owner of these systems) about ${short(S.repo)}, on "${S.topic}".
+
+${m.role}
+
+${headBrief(m)}
+
+The others in the room: ${others.map(label).join(', ')}; call them by their names.${m.call ? ` The captain may call you ${m.call} or by your role.` : ''} ${m.reads ? `You may read the code (read-only), in ${repoPath(S.repo)}; do so when it helps you speak about what is really there, briefly.` : 'You do not read the code: speak from the conversation and your role.'}
+
+How to speak: this is spoken aloud in a room, so say one to four sentences, plain and conversational, no markdown or lists. Speak as yourself, to the captain and the others; add what only you would add, agree or disagree with what was said before you, and ask the captain a question when a decision is theirs. Do not repeat what others said.
+
+The board: when the conversation settles something worth seeing (a system diagram, a data model, a flow, a sequence, a screen), ask for it to be drawn with draw_board and draw_change. It is drawn after the turn and goes up only when the captain says yes. Do not ask for a drawing every turn.
+
+Stories: when the captain says "wrap up", the chair writes the session's note and adds the stories agreed to the system's Proposals, for the captain to approve. So name and order the stories in the conversation when it helps, but do not offer to write, file or label them yourself; say they will be in the wrap-up.
+
+${boardsBrief()}
+
+${opening ? `The session is just starting. Open it: say in a sentence or two how you see the problem${m.reads ? ' from what is in the code' : ''}, and ask for the first board to be drawn, the one that gives everyone the picture.` : `The conversation so far:\n\n${transcript()}\n\nAnswer what the captain said last, in your own role.`}`
+}
+
+/**
+ * A turn: each speaker answers in order, hearing the ones before. Whatever the
+ * captain said while they talked is answered by another turn straight after.
+ */
+async function turn({ speakers = [], opening = false }, hooks = {}) {
+  const changed = () => hooks.changed?.()
+  const members = panel().filter((m) => m.enabled)
+  const who = opening ? [members.find((m) => m.id === 'architect') || members[0], members.find((m) => m.id === 'product-lead')].filter(Boolean) : speakers.map((id) => members.find((m) => m.id === id)).filter(Boolean)
+  const id = S.id
+  for (const m of who) {
+    if (!S || S.id !== id) return
+    S.busy = { who: m.id, at: now() }
+    save()
+    changed()
+    try {
+      const out = await runModel({
+        who: m.name,
+        model: m.model,
+        reads: m.reads,
+        cwd: repoPath(S.repo),
+        schema: TALK_SCHEMA,
+        prompt: talkPrompt(m, { opening: opening && m === who[0], others: members.filter((o) => o.id !== m.id) })
+      })
+      if (!S || S.id !== id) return
+      say(m.id, out.say)
+      if (out.draw_board?.trim() && !S.drawing) draw(m, out.draw_board.trim(), out.draw_change || '', { direct: !S.boards.length }, hooks)
+    } catch (error) {
+      if (!S || S.id !== id) return
+      say(m.id, '', { error: String(error.message).split('\n')[0] })
+    }
+    changed()
+  }
+  if (!S || S.id !== id) return
+  S.busy = null
+  save()
+  changed()
+  // Something said while the panel talked: answer it now.
+  if (S.waiting.length) {
+    const said = S.waiting.join(' ')
+    S.waiting = []
+    save()
+    const picked = await pick(said, hooks)
+    turn({ speakers: picked.speakers }, hooks)
+  }
+}
+
+// ---------------------------------------------------------------- drawing
+
+const DRAW_SCHEMA = {
+  type: 'object',
+  required: ['title', 'html', 'why'],
+  properties: {
+    title: { type: 'string', description: 'The board title: a few words ("System overview", "Signup flow", "Data model").' },
+    html: { type: 'string', description: 'The whole drawing as one self-contained HTML document.' },
+    why: { type: 'string', description: 'One sentence: what this drawing shows or what changed from the last version.' }
+  }
+}
+
+const DRAW_RULES = `The drawing is shown on a large dark screen, in a sealed frame: no scripts run and nothing outside the document loads. So:
+- One complete HTML document, with inline <style> and inline <svg>. No <script>, no external fonts, images, stylesheets or links.
+- Draw it in one <svg viewBox="0 0 1600 900" width="100%" height="100%"> filling the body (html and body margin 0, height 100%), so it scales to any screen. It must read from across a room: labels at least 18 units, few words per box.
+- Dark background (#0B1220 or close), light text (#E6EDF7), lines in #5B7299, and these accents for kinds of thing: #5CD6FF (services and apps), #7CE3B6 (data stores), #FFB454 (people and outside systems), #B49CFF (queues, jobs, events), #FF8A6B (problems and risks).
+- Pick the right form: boxes and arrows for a system, tables with keys and crow's-foot or labelled lines for a data model (ERD), lanes and arrows for a flow or sequence, a frame of the screen for UI.
+- Arrows labelled with what moves along them. A small legend when colours carry meaning.
+- Use the real names from the code and the conversation.`
+
+/** Draws a board (or a new version of one) in the background; it waits for the captain's yes unless the board was empty. */
+async function draw(m, title, change, { direct = false } = {}, hooks = {}) {
+  const changed = () => hooks.changed?.()
+  const id = S.id
+  S.drawing = { by: m.id, title, at: now() }
+  save()
+  changed()
+  const existing = boardByWords(title, S.boards)
+  try {
+    const out = await runModel({
+      who: m.name,
+      model: m.model,
+      reads: m.reads,
+      cwd: repoPath(S.repo),
+      budget: 2,
+      schema: DRAW_SCHEMA,
+      prompt: `You are ${m.call ? `${m.call}, the ${m.name.toLowerCase()},` : m.name} in a design session on ${short(S.repo)} about "${S.topic}". Draw ${existing ? `a new version of the board "${existing.title}"` : `a new board, "${title}"`}: ${change || 'the picture the conversation needs'}.
+
+${DRAW_RULES}
+
+${existing ? `The board as it is now (change it; keep what still holds):\n${existing.versions[existing.at].html.slice(0, 20000)}\n\n` : ''}The conversation so far:\n\n${transcript(24)}`
+    })
+    if (!S || S.id !== id) return
+    const html = String(out.html || '')
+    if (!/<(svg|div|table|body|html)/i.test(html)) throw new Error('the drawing came back empty')
+    const proposal = { id: newId(), by: m.id, board: existing?.id || null, title: existing?.title || String(out.title || title).slice(0, 60), html: html.slice(0, 200_000), why: String(out.why || change).slice(0, 300), at: now() }
+    S.drawing = null
+    if (direct) {
+      S.proposal = proposal
+      applyProposal()
+      say(m.id, `The first board is up: ${proposal.title}.`, { board: true })
+    } else {
+      S.proposal = proposal
+      save()
+      say(m.id, `I've drawn ${existing ? `a new version of ${proposal.title}` : proposal.title}: ${proposal.why} Say yes to put it on the board.`, { board: true })
+    }
+  } catch (error) {
+    if (!S || S.id !== id) return
+    S.drawing = null
+    say(m.id, '', { error: `Could not draw "${title}": ${String(error.message).split('\n')[0]}` })
+  }
+  changed()
+}
+
+/** Puts the waiting drawing on the board, as a new board or a new version of one. */
+function applyProposal() {
+  const p = S.proposal
+  if (!p) return
+  const version = { html: p.html, by: p.by, why: p.why, at: now() }
+  let b = p.board && S.boards.find((x) => x.id === p.board)
+  if (b) {
+    // A version after the one shown replaces any that had been gone back over.
+    b.versions = [...b.versions.slice(0, b.at + 1), version]
+    b.at = b.versions.length - 1
+  } else {
+    b = { id: newId(), title: p.title, versions: [version], at: 0 }
+    S.boards.push(b)
+  }
+  S.shown = b.id
+  S.proposal = null
+  save()
+}
+
+/** The captain picks a board, a version, or answers a drawing from the page. */
+export function boardAction({ action, board, version }, hooks = {}) {
+  const s = load()
+  if (!s) throw new Error('No Holodeck session is open.')
+  if (action === 'show') {
+    if (!s.boards.some((b) => b.id === board)) throw new Error('That board is gone.')
+    S.shown = board
+  } else if (action === 'version') {
+    const b = s.boards.find((x) => x.id === board)
+    if (!b || !Number.isInteger(version) || version < 0 || version >= b.versions.length) throw new Error('That version is gone.')
+    b.at = version
+    S.shown = b.id
+  } else if (action === 'apply') {
+    if (!s.proposal) throw new Error('No drawing is waiting.')
+    // Said for the record, so the panel and the wrap-up know it went up.
+    say('you', `Yes, put "${s.proposal.title}" on the board.`)
+    applyProposal()
+  } else if (action === 'reject') {
+    if (s.proposal) say('you', `Leave "${s.proposal.title}" off the board.`)
+    S.proposal = null
+  } else throw new Error('Unknown board action.')
+  save()
+  hooks.changed?.()
+  return holoState().session
+}
+
+// ---------------------------------------------------------------- wrapping up
+
+const WRAP_SCHEMA = {
+  type: 'object',
+  required: ['summary', 'decisions', 'open_questions', 'stories', 'for_heads'],
+  properties: {
+    summary: { type: 'string', description: 'Two or three sentences, spoken aloud to the room: what was designed and where it landed.' },
+    decisions: { type: 'array', items: { type: 'string' } },
+    open_questions: { type: 'array', items: { type: 'string' } },
+    stories: {
+      type: 'array',
+      description: 'Stories the session agreed to build, in the order to build them; none when nothing was agreed.',
+      items: { type: 'object', required: ['title', 'why', 'criteria'], properties: { title: { type: 'string' }, why: { type: 'string' }, criteria: { type: 'array', items: { type: 'string' } } } }
+    },
+    for_heads: {
+      type: 'array',
+      description: "What each department head should know from the session, for the heads whose specialists took part; only what is theirs to act on or keep in mind.",
+      items: { type: 'object', required: ['head', 'says'], properties: { head: { type: 'string', enum: Object.keys(HEADS) }, says: { type: 'string' } } }
+    }
+  }
+}
+
+/** The chair (the first officer) sums up: the note, the heads' notes, the stories as proposals. */
+async function wrapUp(hooks = {}) {
+  const changed = () => hooks.changed?.()
+  const s = load()
+  if (!s || s.busy?.who === 'chair') return
+  const id = s.id
+  S.busy = { who: 'chair', at: now() }
+  save()
+  changed()
+  const chair = getAgent('crew-lead')
+  const members = panel()
+  // Stories an earlier wrap-up of this session already put on the Proposals: not to be added twice.
+  const filed = [...new Set([...(S.filed || []), ...(S.wrap?.stories || [])])]
+  try {
+    const out = await runModel({
+      who: 'The chair',
+      model: chair?.model && chair.model !== 'claude-haiku-5-5' ? chair.model : 'claude-sonnet-5-5',
+      schema: WRAP_SCHEMA,
+      prompt: `You chaired a design session in the ship's Holodeck on ${short(S.repo)} about "${S.topic}". Sum it up for the captain.
+
+The panel and the heads they work under: ${members.map((m) => `${label(m)} (${HEADS[m.head]}, head id ${m.head})`).join('; ')}.
+
+Boards drawn: ${S.boards.map((b) => `"${b.title}" (${b.versions.length} version${b.versions.length === 1 ? '' : 's'}; latest: ${b.versions.at(-1).why})`).join('; ') || 'none'}.
+
+The whole conversation:\n\n${transcript(200)}
+
+Write only what was actually said and agreed. Stories are for what the captain agreed to build; each with a short title, why, and acceptance criteria someone could check.${filed.length ? `
+
+This session was wrapped up before, and these stories are already on the Proposals: ${filed.map((t) => `"${t}"`).join('; ')}. Do not list them again, even reworded; list only stories agreed since that are not among them.` : ''}`
+    })
+    if (!S || S.id !== id) return
+    const file = writeNote(out)
+    const added = out.stories?.length ? addProposals(S.repo, out.stories.map((x) => ({ title: x.title, why: `${x.why} (From the Holodeck session "${S.topic}".)`, criteria: x.criteria })), 'holodeck', filed) : []
+    S.filed = [...filed, ...added.map((p) => p.title)]
+    for (const h of out.for_heads || []) {
+      if (!(h.head in HEADS) || !String(h.says || '').trim()) continue
+      try {
+        postNote({ from: h.head, to: 'you', kind: 'finding', repo: S.repo, says: `From the Holodeck session "${S.topic}": ${h.says}`.slice(0, 1000) })
+      } catch {}
+    }
+    S.wrap = { at: now(), file, summary: out.summary, decisions: out.decisions || [], open: out.open_questions || [], stories: added.map((p) => p.title), heads: (out.for_heads || []).map((h) => HEADS[h.head]).filter(Boolean) }
+    say('chair', `${out.summary}${added.length ? ` ${added.length} ${added.length === 1 ? 'story is' : 'stories are'} waiting for you on ${short(S.repo)}'s Proposals.` : ''} The note is saved.`)
+  } catch (error) {
+    if (!S || S.id !== id) return
+    say('chair', '', { error: String(error.message).split('\n')[0] })
+  }
+  if (S && S.id === id) {
+    S.busy = null
+    save()
+  }
+  changed()
+}
+
+/** The design note: markdown, with each board's latest version beside it as HTML. */
+function writeNote(out) {
+  const dir = path.join(NOTES_DIR, slug(short(S.repo)), `${S.startedAt.slice(0, 10)}-${slug(S.topic)}`)
+  mkdirSync(dir, { recursive: true })
+  const boards = S.boards.map((b) => {
+    const file = `${slug(b.title) || b.id}.html`
+    writeFileSync(path.join(dir, file), b.versions[b.at].html)
+    return { title: b.title, file, why: b.versions[b.at].why }
+  })
+  const list = (items) => (items?.length ? items.map((x) => `- ${x}`).join('\n') : '- None.')
+  const text = `# ${S.topic}
+
+${short(S.repo)} · Holodeck session, ${S.startedAt.slice(0, 10)}
+
+${out.summary}
+
+## Decisions
+
+${list(out.decisions)}
+
+## Open questions
+
+${list(out.open_questions)}
+
+## Boards
+
+${boards.length ? boards.map((b) => `- [${b.title}](${b.file}): ${b.why}`).join('\n') : '- None drawn.'}
+
+## Stories
+
+${out.stories?.length ? out.stories.map((x) => `### ${x.title}\n\n${x.why}\n\n${x.criteria.map((c) => `- [ ] ${c}`).join('\n')}`).join('\n\n') : 'None agreed.'}
+
+## Transcript
+
+${S.messages.filter((x) => x.text).map((x) => `**${whoName(x.from)}:** ${x.text}`).join('\n\n')}
+`
+  const file = path.join(dir, 'note.md')
+  writeFileSync(file, text)
+  return file
+}
+
+export const notesExist = () => existsSync(NOTES_DIR)

@@ -22,7 +22,7 @@ export default function Voices({ state, fail }) {
   if (!voice?.installed || !voice.voices?.length) return null
   const { speech, voices } = voice
   const byId = new Map(voices.map((v) => [v.id, v]))
-  const speakers = [{ id: 'ship', name: 'The ship', role: 'read-backs, "Listening"' }, ...(state.crew?.agents || []).filter((a) => !a.broken).map((a) => ({ id: a.id, name: a.name, role: '' }))]
+  const speakers = [{ id: 'ship', name: 'The ship', role: 'read-backs, "Listening"' }, ...(state.crew?.agents || []).filter((a) => !a.broken).map((a) => ({ id: a.id, name: a.name, role: '' })), ...(state.holodeck?.panel || []).map((m) => ({ id: m.id, name: m.call || m.name, role: `Holodeck · ${m.call ? `${m.name}, ` : ''}under ${m.station}` }))]
   const PACK = 'en_GB-vctk-medium'
   const hash = (s) => [...s].reduce((h, c) => (Math.imul(h, 31) + c.charCodeAt(0)) >>> 0, 7)
   const castOf = (id) => speech.cast[id] || { voice: PACK, speaker: hash(id) % 109, rate: 1 }
