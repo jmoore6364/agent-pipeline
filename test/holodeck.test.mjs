@@ -86,6 +86,23 @@ test('the picker chooses who answers; someone named answers without it', async (
   s = await settled()
   assert.equal(s.messages.at(-1).from, 'senior-engineer')
   assert.ok(!calls.some((c) => c.who === 'The picker'))
+
+  // By first name, and by a name as Whisper misspells it; a sentence that only starts like a name is not.
+  for (const [said, who] of [['Iris, what about a database?', 'architect'], ['Juneau, what does the user see?', 'designer'], ['Computer, ask Max about the restarts.', 'systems-engineer']]) {
+    calls.length = 0
+    await hearHolo(said)
+    s = await settled()
+    assert.equal(s.messages.at(-1).from, who, said)
+    assert.ok(!calls.some((c) => c.who === 'The picker'), said)
+  }
+  calls.length = 0
+  pickWho = ['architect']
+  await hearHolo('The database could be one file.')
+  await settled()
+  assert.equal(calls[0].who, 'The picker')
+  const talk = calls.find((c) => /on a design panel/.test(c.prompt))
+  assert.match(talk.prompt, /You are Iris, the architect/)
+  assert.match(talk.prompt, /Juno \(Designer\)/)
 })
 
 test('a new drawing waits for a yes; versions can be gone back over', async () => {

@@ -133,7 +133,10 @@ function PanelEditor({ h, fail, face, onClose }) {
           <li key={m.id} className={`flex gap-3 rounded-md border border-line p-3 ${m.enabled ? '' : 'opacity-60'}`}>
             <Portrait agent={face[m.id]} size={64} />
             <div className="flex min-w-0 flex-1 flex-col gap-1">
-              <span className="font-bold">{m.name}</span>
+              <span className="font-bold">
+                {m.call ? `${m.call} · ` : ''}
+                {m.name}
+              </span>
               <span className="text-xs text-dim">
                 {m.station} · under {m.headName} · {m.model.replace('claude-', '')} · {m.reads ? 'reads the code' : 'does not read code'}
                 {m.enabled ? '' : ' · off'}
@@ -156,8 +159,13 @@ function PanelEditor({ h, fail, face, onClose }) {
         >
           <div className="flex flex-wrap gap-3">
             <div className="min-w-56 flex-1">
-              <Field label="Name">
-                <input className={inputClass} value={open.name} onChange={(e) => set('name', e.target.value)} />
+              <Field label="Name, to call them by">
+                <input className={inputClass} value={open.call || ''} placeholder="Iris" onChange={(e) => set('call', e.target.value)} />
+              </Field>
+            </div>
+            <div className="min-w-56 flex-1">
+              <Field label="Role">
+                <input className={inputClass} value={open.name} placeholder="Architect" onChange={(e) => set('name', e.target.value)} />
               </Field>
             </div>
             <div className="min-w-56 flex-1">
@@ -220,8 +228,8 @@ function Member({ m, face, said, speaking, thinking }) {
         <Portrait agent={face} size="100%" />
       </div>
       <div className="flex min-w-0 flex-col gap-[0.2vw]">
-        <span className="text-[1.25vw] leading-tight font-bold">{m.name}</span>
-        <span className="text-[0.8vw] tracking-[0.08em] text-dim uppercase">{m.station}</span>
+        <span className="text-[1.25vw] leading-tight font-bold">{m.call || m.name}</span>
+        <span className="text-[0.8vw] tracking-[0.08em] text-dim uppercase">{m.call ? `${m.name} · ${m.station}` : m.station}</span>
         <span className={`line-clamp-3 text-[0.95vw] leading-snug ${speaking ? 'text-text' : 'text-dim'}`}>
           {speaking ? last?.text || 'Speaking…' : thinking ? 'Thinking…' : last ? clip(last.text, 160) : 'Listening.'}
         </span>
@@ -325,7 +333,7 @@ function Room({ state, h, fail, editing, setEditing }) {
   const members = h.panel.filter((m) => m.enabled)
   const face = faces(h.panel, state.crew?.agents)
   const half = Math.ceil(members.length / 2)
-  const names = { you: 'You', chair: state.crew?.agents?.find((a) => a.id === 'crew-lead')?.name || 'Chair', ...Object.fromEntries(h.panel.map((m) => [m.id, m.name])) }
+  const names = { you: 'You', chair: state.crew?.agents?.find((a) => a.id === 'crew-lead')?.name || 'Chair', ...Object.fromEntries(h.panel.map((m) => [m.id, m.call || m.name])) }
   const [text, setText] = useState('')
   const send = async (e) => {
     e.preventDefault()
@@ -420,7 +428,7 @@ function PastList({ h, fail, onClose }) {
   const act = (action, id) => post('holodeck/past', { action, id }).then(() => onClose?.(), fail)
   const systems = [...new Set(h.past.map((p) => p.repo))]
   const shown = h.past.filter((p) => !system || p.repo === system)
-  const names = Object.fromEntries(h.panel.map((m) => [m.id, m.name]))
+  const names = Object.fromEntries(h.panel.map((m) => [m.id, m.call || m.name]))
   return (
     <section aria-label="Past sessions" className="flex flex-col gap-3 rounded-[1.2vw_0.3vw] border border-line bg-panel p-4">
       <div className="flex flex-wrap items-center gap-3">
@@ -468,7 +476,7 @@ function PastRoom({ state, h, fail }) {
   const version = board?.versions[at]
   const face = faces(h.panel, state.crew?.agents)
   const members = h.panel.filter((m) => v.messages.some((x) => x.from === m.id))
-  const names = { you: 'You', chair: state.crew?.agents?.find((a) => a.id === 'crew-lead')?.name || 'Chair', ...Object.fromEntries(h.panel.map((m) => [m.id, m.name])) }
+  const names = { you: 'You', chair: state.crew?.agents?.find((a) => a.id === 'crew-lead')?.name || 'Chair', ...Object.fromEntries(h.panel.map((m) => [m.id, m.call || m.name])) }
   const act = (action) => post('holodeck/past', { action, id: v.id }).catch(fail)
   const half = Math.ceil(members.length / 2)
   const side = (list) => (

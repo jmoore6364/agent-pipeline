@@ -1319,7 +1319,7 @@ async function heardAloud(pcm, mode) {
 async function heardAloudInner(pcm, mode) {
   // The ship's own names, so Whisper hears "Musicianist", not "musicians".
   const crew = listAgents().filter((a) => !a.broken)
-  const hints = ['Captain to bridge', 'Computer', ...repos().map((r) => shortName(r.name)), ...crew.map((a) => a.name), ...crew.map((a) => STATIONS[a.id])]
+  const hints = ['Captain to bridge', 'Computer', ...repos().map((r) => shortName(r.name)), ...crew.map((a) => a.name), ...crew.map((a) => STATIONS[a.id]), ...holoState().panel.map((m) => m.call)]
   const { text = '', ms = 0 } = await transcribe(pcm, hints)
   if (PHANTOM.test(text)) return { text: '', ms }
   // The ship's own words, back through the speakers: never a command.

@@ -21,6 +21,7 @@ import { HOME, agentEnv, readJson, record, repos, runAsync, takeSlot, writeJson 
 import { MODELS, board as crewBoard, getAgent, postNote, slug } from './crew.mjs'
 import { addProposals } from './knowledge.mjs'
 import { stripWake } from './command.mjs'
+import { closest, flat } from './hearing.mjs'
 
 export const HOLO_DIR = path.join(HOME, 'holodeck')
 const PANEL_FILE = path.join(HOLO_DIR, 'panel.json')
@@ -35,6 +36,7 @@ export const PANEL_SEED = [
   {
     id: 'architect',
     name: 'Architect',
+    call: 'Iris',
     head: 'setup-doctor',
     reads: true,
     role: 'You are the architect. You own the shape of the system: its parts, their boundaries, how data and requests move between them, and the trade-offs behind each choice. You draw most of the boards. Push for the simplest design that will hold up, and name what it costs.'
@@ -42,6 +44,7 @@ export const PANEL_SEED = [
   {
     id: 'systems-engineer',
     name: 'Systems engineer',
+    call: 'Max',
     head: 'setup-doctor',
     reads: true,
     role: 'You are the systems engineer. You think about where it runs: environments, deployment, configuration and secrets, queues and jobs, failure and recovery, monitoring, limits and cost. Ask what happens when a part is slow or down.'
@@ -49,6 +52,7 @@ export const PANEL_SEED = [
   {
     id: 'senior-engineer',
     name: 'Senior engineer',
+    call: 'Theo',
     head: 'base-keeper',
     reads: true,
     role: 'You are the senior engineer. You know the code as it is today. Ground the discussion in the real files, name what would have to change, the size of the work and its risks: migrations, tests, edge cases. Say when an idea fights the existing code.'
@@ -56,6 +60,7 @@ export const PANEL_SEED = [
   {
     id: 'designer',
     name: 'Designer',
+    call: 'Juno',
     head: 'triage',
     reads: true,
     role: "You are the designer. You speak for the people using it: what they see, what they do step by step, what confuses them, empty and error states, accessibility. Turn talk of systems back into the user's experience."
@@ -63,6 +68,7 @@ export const PANEL_SEED = [
   {
     id: 'product-lead',
     name: 'Product lead',
+    call: 'Ruth',
     head: 'steward',
     reads: false,
     role: 'You are the product lead. You keep the session on what matters: the problem, who has it, what done looks like, what is in and out of scope, and the order to build it in. Cut scope when it grows, and turn agreements into stories.'
@@ -84,9 +90,13 @@ export function cleanMember(m) {
   if (id in HEADS) throw new Error(`${name} would share an id with a crew member: pick another name.`)
   const role = String(m.role || '').trim()
   if (!role) throw new Error('Say what the specialist brings to a design session.')
+  // The first name they answer to ("Iris, what about the database?"); the seed's when none was given.
+  const call = String(m.call ?? PANEL_SEED.find((x) => x.id === id)?.call ?? '').trim().replace(/[^\p{L}' -]/gu, '').slice(0, 20)
+  if (/^(computer|captain|chair|you)$/i.test(call)) throw new Error(`${call} is taken by the ship: pick another name.`)
   return {
     id,
     name,
+    call,
     head: m.head in HEADS ? m.head : 'crew-lead',
     model: MODELS.includes(m.model) ? m.model : 'claude-sonnet-5-5',
     reads: m.reads !== false,
@@ -117,6 +127,8 @@ export function saveMember(input, { isNew = false } = {}) {
   const m = cleanMember(isNew ? { ...input, id: undefined } : input)
   const at = list.findIndex((x) => x.id === m.id)
   if (isNew && at >= 0) throw new Error(`There is already a specialist called ${m.name}.`)
+  const twin = m.call && list.find((x) => x.id !== m.id && x.call?.toLowerCase() === m.call.toLowerCase())
+  if (twin) throw new Error(`${twin.name} is already called ${m.call}: pick another name.`)
   if (!isNew && at < 0) throw new Error(`No specialist called ${input.id}.`)
   if (at >= 0) list[at] = m
   else list.push(m)
@@ -159,7 +171,9 @@ export const _reset = () => {
 export const session = () => load()
 
 /** Who someone in the transcript is, by id. */
-const whoName = (id) => (id === 'you' ? 'Captain' : id === 'chair' ? 'Chair' : panel().find((m) => m.id === id)?.name || id)
+/** "Iris (Architect)", or the role alone for a specialist with no name. */
+export const label = (m) => (m.call ? `${m.call} (${m.name})` : m.name)
+const whoName = (id) => (id === 'you' ? 'Captain' : id === 'chair' ? 'Chair' : (panel().find((m) => m.id === id) && label(panel().find((m) => m.id === id))) || id)
 
 /** What the page shows: the panel, with their heads, and the session as it stands. */
 export function holoState() {
@@ -319,13 +333,23 @@ function boardByWords(words, boards) {
   return boards.find((b) => b.title.toLowerCase() === w) || boards.find((b) => b.title.toLowerCase().includes(w) || w.includes(b.title.toLowerCase())) || null
 }
 
-/** A specialist named at the start ("Designer, what does the user see?"), if any. */
+/** A specialist named at the start ("Iris, …", "Designer, what does the user see?"), if any. */
 function addressed(text, members) {
   const t = text.toLowerCase()
-  return members.filter((m) => {
+  const byRole = members.filter((m) => {
     const names = [m.name.toLowerCase(), m.name.toLowerCase().split(' ')[0]]
-    return names.some((n) => n.length > 3 && (t.startsWith(n) || t.startsWith(`${n},`) || new RegExp(`\\b(ask|over to|what does|what do you think,?) (the )?${n}\\b`).test(t)))
+    if (m.call) names.push(m.call.toLowerCase())
+    return names.some((n) => n.length >= 3 && (t.startsWith(n) || t.startsWith(`${n},`) || new RegExp(`\\b(ask|over to|what does|what do you think,?|and) (the )?${n}\\b`).test(t)))
   })
+  if (byRole.length) return byRole
+  // A name as Whisper heard it ("Juneau, …" for Juno): the first word, matched by sound.
+  const calls = members.filter((m) => m.call).map((m) => m.call)
+  const first = /^([\p{L}']+),/u.exec(t)?.[1] // only when said as an address, with a pause after it
+  // By spelling, then by sound: the first letter and the consonants ("Juneau" and "Juno" are both "jn").
+  const bones = (w) => flat(w).slice(0, 1) + flat(w).slice(1).replace(/[aeiouy]/g, '')
+  const alike = first ? calls.filter((c) => bones(c) === bones(first)) : []
+  const heard = first && (closest(first, calls) || (alike.length === 1 ? alike[0] : null))
+  return heard ? members.filter((m) => m.call === heard) : []
 }
 
 /**
@@ -459,7 +483,7 @@ async function pick(text, hooks) {
       model: 'claude-haiku-5-5',
       budget: 0.2,
       schema: PICK_SCHEMA,
-      prompt: `A design session on ${short(S.repo)} about "${S.topic}". The panel:\n${members.map((m) => `- ${m.id}: ${m.role.split('.')[0]}.`).join('\n')}\n\nThe last few things said:\n${S.messages.slice(-6).map((x) => `${whoName(x.from)}: ${x.text}`).join('\n')}\n\nThe captain just said: "${text}"\n\nPick who should answer, one to three, most relevant first. Pick only those with something of their own to add; a quick question needs one. Use the ids above.`
+      prompt: `A design session on ${short(S.repo)} about "${S.topic}". The panel:\n${members.map((m) => `- ${m.id}${m.call ? ` (${m.call})` : ''}: ${m.role.split('.')[0]}.`).join('\n')}\n\nThe last few things said:\n${S.messages.slice(-6).map((x) => `${whoName(x.from)}: ${x.text}`).join('\n')}\n\nThe captain just said: "${text}"\n\nPick who should answer, one to three, most relevant first. Pick only those with something of their own to add; a quick question needs one. Use the ids above.`
     })
     const ids = (out.speakers || []).filter((id) => members.some((m) => m.id === id)).slice(0, 3)
     return { speakers: ids.length ? ids : [members[0].id], ship: Boolean(out.ship) }
@@ -500,13 +524,13 @@ function boardsBrief() {
 }
 
 function talkPrompt(m, { opening, others }) {
-  return `You are ${m.name}, on a design panel in the ship's Holodeck: a working session with the captain (the owner of these systems) about ${short(S.repo)}, on "${S.topic}".
+  return `You are ${m.call ? `${m.call}, the ${m.name.toLowerCase()}` : m.name}, on a design panel in the ship's Holodeck: a working session with the captain (the owner of these systems) about ${short(S.repo)}, on "${S.topic}".
 
 ${m.role}
 
 ${headBrief(m)}
 
-The others in the room: ${others.map((o) => `${o.name}`).join(', ')}. ${m.reads ? `You may read the code (read-only), in ${repoPath(S.repo)}; do so when it helps you speak about what is really there, briefly.` : 'You do not read the code: speak from the conversation and your role.'}
+The others in the room: ${others.map(label).join(', ')}; call them by their names.${m.call ? ` The captain may call you ${m.call} or by your role.` : ''} ${m.reads ? `You may read the code (read-only), in ${repoPath(S.repo)}; do so when it helps you speak about what is really there, briefly.` : 'You do not read the code: speak from the conversation and your role.'}
 
 How to speak: this is spoken aloud in a room, so say one to four sentences, plain and conversational, no markdown or lists. Speak as yourself, to the captain and the others; add what only you would add, agree or disagree with what was said before you, and ask the captain a question when a decision is theirs. Do not repeat what others said.
 
@@ -601,7 +625,7 @@ async function draw(m, title, change, { direct = false } = {}, hooks = {}) {
       cwd: repoPath(S.repo),
       budget: 2,
       schema: DRAW_SCHEMA,
-      prompt: `You are ${m.name} in a design session on ${short(S.repo)} about "${S.topic}". Draw ${existing ? `a new version of the board "${existing.title}"` : `a new board, "${title}"`}: ${change || 'the picture the conversation needs'}.
+      prompt: `You are ${m.call ? `${m.call}, the ${m.name.toLowerCase()},` : m.name} in a design session on ${short(S.repo)} about "${S.topic}". Draw ${existing ? `a new version of the board "${existing.title}"` : `a new board, "${title}"`}: ${change || 'the picture the conversation needs'}.
 
 ${DRAW_RULES}
 
@@ -714,7 +738,7 @@ async function wrapUp(hooks = {}) {
       schema: WRAP_SCHEMA,
       prompt: `You chaired a design session in the ship's Holodeck on ${short(S.repo)} about "${S.topic}". Sum it up for the captain.
 
-The panel and the heads they work under: ${members.map((m) => `${m.name} (${HEADS[m.head]}, head id ${m.head})`).join('; ')}.
+The panel and the heads they work under: ${members.map((m) => `${label(m)} (${HEADS[m.head]}, head id ${m.head})`).join('; ')}.
 
 Boards drawn: ${S.boards.map((b) => `"${b.title}" (${b.versions.length} version${b.versions.length === 1 ? '' : 's'}; latest: ${b.versions.at(-1).why})`).join('; ') || 'none'}.
 
