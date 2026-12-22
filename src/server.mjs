@@ -23,8 +23,8 @@ import { approvalsFor, evidenceState, noteEvidence } from './approvals.mjs'
 import { autoMergeTick, holdMerge, mergeSoon, plannedMerge, reasonText } from './automerge.mjs'
 import { baseFix, fixPrompt, startBaseFix } from './basefix.mjs'
 import { chatAgent, chatOf, clearStaleRun, closeNote, crewSummary, crewTick, decidePending, deleteAgent, eventsBetween, getAgent, listAgents, observe, onCrewEvent, postNote, runAgent, saveAgent, seedCrew } from './crew.mjs'
-import { STATIONS, askOfficer, checksOf, commsState, echoOf, hear, readComms, shipPicture } from './command.mjs'
-import { boardAction, endSession, hearHolo, holoState, removeMember, resetPanel, saveMember, session as holoSession, startSession } from './holodeck.mjs'
+import { STATIONS, askOfficer, checksOf, commsState, echoOf, hear, quickMatch, readComms, shipPicture, stripWake } from './command.mjs'
+import { boardAction, endSession, findPast, hearHolo, holoState, removeMember, resetPanel, resumeSession, saveMember, session as holoSession, startSession, viewPast } from './holodeck.mjs'
 import { cleanSpeech, quietNow, speechSettings, stopEars, synthesize, transcribe, voiceFor, voiceList, voiceStatus, wakeOf, warmEars } from './voice.mjs'
 import { discordStatus, forgetToken, openThread, refreshCommands, saveToken, say, sendTest, sendTo, startDiscord, startPairing, stopDiscord } from './discord.mjs'
 import { answerMessage, chatOpening, costText, lookCap, guessRepo, lookById, lookByThread, lookRunning, lookToProposal, lookToStory, newLook, runLook, setLook } from './look.mjs'
@@ -1470,8 +1470,16 @@ async function command(text, { spoken = false } = {}) {
     pushState()
     return out
   }
+  const plain = stripWake(text).toLowerCase().replace(/[.!?]+$/, '').trim()
+  // Looking at a past session: "close it" puts it away.
+  if (holoState().viewing && /^(close|leave|exit|done with)(?: the| this| that)?(?: past)?(?: session| it| that| one)?$/.test(plain)) {
+    viewPast(null, { changed: pushState })
+    return { from: 'holodeck', text: 'Closed.', at: new Date().toISOString(), holo: true }
+  }
+  // Starting, opening or resuming a session is for the ship, even during one.
+  const forShip = /^holodeck-/.test(quickMatch(plain, repos().map((r) => ({ name: r.name })))?.id || '')
   // In a Holodeck session, what is said is for the panel, unless it was meant for the ship.
-  if (holoSession()) {
+  if (holoSession() && !forShip) {
     const out = await hearHolo(text, { changed: pushState })
     if (!out.ship) {
       pushState()
@@ -1724,6 +1732,13 @@ async function handle(method, url, body) {
       return hearHolo(String(body.text || ''), { changed: pushState })
     case 'POST /api/holodeck/board':
       return boardAction({ action: body.action, board: body.board, version: body.version }, { changed: pushState })
+    case 'POST /api/holodeck/past': {
+      // Open a past session read-only, resume it, or close it; by id, or found by system and topic.
+      const id = body.id || (body.action === 'close' ? null : findPast({ repo: body.repo, topic: body.topic }).id)
+      if (body.action === 'resume') return resumeSession(id, { changed: pushState })
+      viewPast(body.action === 'close' ? null : id, { changed: pushState })
+      return body.action === 'close' ? { ok: true } : holoState().past.find((p) => p.id === id)
+    }
     case 'POST /api/holodeck/end':
       endSession()
       pushState()

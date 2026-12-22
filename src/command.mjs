@@ -32,6 +32,23 @@ export const COMMANDS = {
     view: () => ({ screen: 'holodeck' }),
     said: (a) => `Opening the Holodeck on ${short(a.repo)}: ${a.topic}. The panel is gathering.`
   },
+  'holodeck-open': {
+    help: 'Show a past Holodeck session read-only (its boards, conversation and decisions): the newest on a system, or the newest whose topic matches: { repo?, topic? }',
+    call: (a) => ['/api/holodeck/past', { action: 'open', repo: a.repo, topic: a.topic }],
+    view: () => ({ screen: 'holodeck' }),
+    said: (a, ship, done) => `On screen: "${done?.topic}" from ${String(done?.startedAt || '').slice(0, 10)}.`
+  },
+  'holodeck-resume': {
+    help: 'Resume a past Holodeck session, so the panel carries on where it stopped: the newest on a system, or the newest whose topic matches: { repo?, topic? }',
+    call: (a) => ['/api/holodeck/past', { action: 'resume', repo: a.repo, topic: a.topic }],
+    view: () => ({ screen: 'holodeck' }),
+    said: (a, ship, done) => `Resuming "${done?.topic}". The panel is back.`
+  },
+  'holodeck-end': {
+    help: 'End the Holodeck session that is open; it is kept among the past ones: {}',
+    call: () => ['/api/holodeck/end', {}],
+    said: () => 'The Holodeck session is closed. It is kept among the past sessions.'
+  },
   'runner-start': {
     help: "Start a system's runner: { repo }",
     call: (a) => ['/api/runner', { repo: a.repo, action: 'start' }],
@@ -170,6 +187,14 @@ export function quickMatch(text, repos) {
     const repo = repoByWord(m[1], repos)
     if (repo) return { id: 'open', args: { screen: 'system', repo: repo.name } }
   }
+  // A past Holodeck session: "open the last Holodeck session on coin-op", "resume the launcher session".
+  if (/\bsession$|\bsession (?:on|for|in|about)\b/.test(t) && (m = /^(open|show|resume|continue|pick up|reopen)(?: the| my)? (.*?)\s*session(?: (?:on|for|in) ([a-z0-9 -]+?))?(?:(?:,| about)\s*(.+))?$/.exec(t))) {
+    const words = m[2].replace(/\b(last|latest|previous|past|holodeck|holo deck|design)\b/g, '').trim()
+    const repo = m[3] ? repoByWord(m[3], repos) : null
+    if (m[3] && !repo) return null
+    const topic = [words, m[4]].filter(Boolean).join(' ').trim()
+    return { id: /resume|continue|pick up/.test(m[1]) ? 'holodeck-resume' : 'holodeck-open', args: { ...(repo ? { repo: repo.name } : {}), ...(topic ? { topic } : {}) } }
+  }
   if ((m = /^(?:show|open|see|view|display|bring up|pull up|put up|go to|switch to|on screen|take me to|take us to)(?: me| us)?(?: the)? ([a-z0-9 -]+?)(?: screen| system| page)?(?: on screen| please)?$/.exec(t))) {
     if (SCREEN_WORDS[m[1]]) return { id: 'open', args: { screen: SCREEN_WORDS[m[1]] } }
     const repo = repoByWord(m[1], repos)
@@ -227,13 +252,14 @@ function check(cmd, ship) {
   const spec = COMMANDS[cmd.id]
   if (!spec) throw new Error(`I do not know how to ${cmd.id}.`)
   const a = { ...(cmd.args || {}) }
-  if ('repo' in a || /runner|queue|merge|send-back|preview|scout|dependabot/.test(cmd.id)) {
+  if (('repo' in a && (a.repo != null || !/^holodeck-(open|resume)$/.test(cmd.id))) || /runner|queue|merge|send-back|preview|scout|dependabot/.test(cmd.id)) {
     const repo = ship.repos.find((r) => r.name === a.repo) || repoByWord(a.repo, ship.repos)
     if (!repo && cmd.id !== 'open') throw new Error(`There is no system called ${a.repo || '(none given)'}.`)
     if (repo) a.repo = repo.name
   }
   for (const k of ['number', 'issue']) if (k in a && a[k] != null) a[k] = Number(a[k])
   if (cmd.id === 'holodeck-start' && !String(a.topic || '').trim()) throw new Error('What should the session be about?')
+  if (cmd.id === 'holodeck-end' && !ship.holodeck?.open) throw new Error('No Holodeck session is open.')
   if (cmd.id === 'send-back') {
     const pr = ship.repos.find((r) => r.name === a.repo)?.prs.find((p) => p.number === a.number && p.from === 'pipeline')
     if (!pr) throw new Error(`${short(a.repo)} has no open pull request #${a.number} from the pipeline.`)
@@ -474,7 +500,12 @@ export function shipPicture(state) {
     crewAsks: (state.crew?.pending || []).map((p) => ({ id: p.id, text: p.text })),
     crew: (state.crew?.agents || []).filter((a) => !a.broken).map((a) => ({ id: a.id, name: a.name, station: STATIONS[a.id] || '' })),
     model: state.settings?.model || '',
-    usageTodayUsd: Number((state.today?.costUsd || 0).toFixed(2))
+    usageTodayUsd: Number((state.today?.costUsd || 0).toFixed(2)),
+    // The Holodeck: the design session open now, if any, and the last few that ended.
+    holodeck: {
+      open: state.holodeck?.session ? { repo: state.holodeck.session.repo, topic: state.holodeck.session.topic, since: state.holodeck.session.startedAt } : null,
+      past: (state.holodeck?.past || []).slice(0, 5).map((p) => ({ repo: p.repo, topic: p.topic, date: String(p.startedAt).slice(0, 10), wrappedUp: p.wrapped }))
+    }
   }
 }
 

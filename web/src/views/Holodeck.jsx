@@ -38,6 +38,7 @@ export default function Holodeck({ state, fail }) {
   const h = state.holodeck
   const [editing, setEditing] = useState(false)
   if (!h) return <p className="m-0 p-[2vw] text-[1.4vw] text-dim">The Holodeck is starting…</p>
+  if (h.viewing) return <PastRoom state={state} h={h} fail={fail} />
   return h.session ? (
     <Room state={state} h={h} fail={fail} editing={editing} setEditing={setEditing} />
   ) : (
@@ -91,6 +92,7 @@ function Lobby({ state, h, fail }) {
           {busy ? 'Opening…' : 'Start the session'}
         </Button>
       </form>
+      <PastList h={h} fail={fail} />
       <PanelEditor h={h} fail={fail} face={faces(h.panel, state.crew?.agents)} />
     </div>
   )
@@ -297,9 +299,9 @@ function Board({ s, fail }) {
   )
 }
 
-function Transcript({ s, names }) {
+function Transcript({ s, names, all = false }) {
   const end = useRef(null)
-  const shown = s.messages.slice(-12)
+  const shown = all ? s.messages : s.messages.slice(-12)
   // A block, not an arrow's value: Chrome's scrollIntoView now returns a promise, and React would take it for a cleanup.
   useEffect(() => {
     end.current?.scrollIntoView({ block: 'end' })
@@ -344,6 +346,13 @@ function Room({ state, h, fail, editing, setEditing }) {
     </ul>
   )
 
+  if (editing === 'past') {
+    return (
+      <div className="flex min-h-0 flex-1 flex-col overflow-auto px-[2vw] pt-[1.4vw]">
+        <PastList h={h} fail={fail} onClose={() => setEditing(false)} />
+      </div>
+    )
+  }
   if (editing) {
     return (
       <div className="flex min-h-0 flex-1 flex-col overflow-auto px-[2vw] pt-[1.4vw]">
@@ -360,6 +369,7 @@ function Room({ state, h, fail, editing, setEditing }) {
           <h2 className="m-0 truncate text-[2.1vw] leading-tight font-bold">{s.topic}</h2>
         </div>
         {s.busy?.who === 'chair' && <span className="animate-pulse text-[1vw] text-amber">The chair is writing the note…</span>}
+        <Button onClick={() => setEditing('past')}>Past sessions</Button>
         <Button onClick={() => setEditing(true)}>Panel</Button>
         <Button tone="amber" disabled={Boolean(s.busy)} onClick={() => post('holodeck/say', { text: 'Wrap up' }).catch(fail)}>
           Wrap up
@@ -393,6 +403,145 @@ function Room({ state, h, fail, editing, setEditing }) {
               Say
             </Button>
           </form>
+        </section>
+        {side(members.slice(half))}
+      </div>
+    </div>
+  )
+}
+
+// ---------------------------------------------------------------- past sessions
+
+const day = (iso) => new Date(iso).toLocaleDateString(undefined, { weekday: 'short', month: 'short', day: 'numeric' })
+
+/** Sessions that have ended, newest first: open one to look back over it, or resume it. */
+function PastList({ h, fail, onClose }) {
+  const [system, setSystem] = useState('')
+  const act = (action, id) => post('holodeck/past', { action, id }).then(() => onClose?.(), fail)
+  const systems = [...new Set(h.past.map((p) => p.repo))]
+  const shown = h.past.filter((p) => !system || p.repo === system)
+  const names = Object.fromEntries(h.panel.map((m) => [m.id, m.name]))
+  return (
+    <section aria-label="Past sessions" className="flex flex-col gap-3 rounded-[1.2vw_0.3vw] border border-line bg-panel p-4">
+      <div className="flex flex-wrap items-center gap-3">
+        <h3 className="m-0 mr-auto text-lg font-bold tracking-[0.06em]">Past sessions</h3>
+        {systems.length > 1 && (
+          <select aria-label="Which system" className={`${inputClass} w-auto`} value={system} onChange={(e) => setSystem(e.target.value)}>
+            <option value="">Every system</option>
+            {systems.map((r) => (
+              <option key={r} value={r}>
+                {short(r)}
+              </option>
+            ))}
+          </select>
+        )}
+        {onClose && <Button onClick={onClose}>Close</Button>}
+      </div>
+      {!shown.length && <p className="m-0 text-sm text-dim">None yet. A session is kept here when it ends; say "Computer, open the last Holodeck session" to look at one.</p>}
+      <ul className="m-0 flex list-none flex-col gap-2 p-0">
+        {shown.map((p) => (
+          <li key={p.id} className="flex flex-wrap items-center gap-3 border-b border-line pb-2">
+            <span className="w-28 shrink-0 font-mono text-xs text-dim">{day(p.endedAt || p.startedAt)}</span>
+            <span className="flex min-w-60 flex-1 flex-col">
+              <span className="font-bold">{p.topic}</span>
+              <span className="text-xs text-dim">
+                {short(p.repo)} · {p.boards} {p.boards === 1 ? 'board' : 'boards'} · {p.speakers.map((id) => names[id] || id).join(', ') || 'no one spoke'} · {p.wrapped ? 'wrapped up' : 'not wrapped up'}
+              </span>
+            </span>
+            <Button onClick={() => act('open', p.id)}>Open</Button>
+            <Button tone="mint" onClick={() => act('resume', p.id)}>
+              Resume
+            </Button>
+          </li>
+        ))}
+      </ul>
+    </section>
+  )
+}
+
+/** A past session, read-only: its boards with every version, the conversation, and what it decided. Nothing is spoken or run. */
+function PastRoom({ state, h, fail }) {
+  const v = h.viewing
+  const [pick, setPick] = useState({ board: v.shown || v.boards[0]?.id || null, at: null })
+  const board = v.boards.find((b) => b.id === pick.board) || v.boards[0] || null
+  const at = pick.board === board?.id && pick.at != null ? pick.at : board ? board.at : 0
+  const version = board?.versions[at]
+  const face = faces(h.panel, state.crew?.agents)
+  const members = h.panel.filter((m) => v.messages.some((x) => x.from === m.id))
+  const names = { you: 'You', chair: state.crew?.agents?.find((a) => a.id === 'crew-lead')?.name || 'Chair', ...Object.fromEntries(h.panel.map((m) => [m.id, m.name])) }
+  const act = (action) => post('holodeck/past', { action, id: v.id }).catch(fail)
+  const half = Math.ceil(members.length / 2)
+  const side = (list) => (
+    <ul className="m-0 flex w-[17vw] shrink-0 list-none flex-col gap-[0.8vw] overflow-hidden p-0">
+      {list.map((m) => (
+        <Member key={m.id} m={m} face={face[m.id]} said={v.messages} speaking={false} thinking={false} />
+      ))}
+    </ul>
+  )
+  return (
+    <div className="flex min-h-0 flex-1 flex-col gap-[0.9vw] px-[1.6vw] pt-[1.1vw]">
+      <header className="flex items-end gap-[1.5vw]">
+        <div className="mr-auto flex min-w-0 flex-col">
+          <span className="font-mono text-[0.85vw] tracking-[0.3em] text-violet">
+            HOLODECK · PAST SESSION · {short(v.repo).toUpperCase()} · {day(v.startedAt).toUpperCase()}
+          </span>
+          <h2 className="m-0 truncate text-[2.1vw] leading-tight font-bold">{v.topic}</h2>
+        </div>
+        <Button tone="mint" onClick={() => act('resume')}>
+          Resume
+        </Button>
+        <Button onClick={() => act('close')}>{h.session ? 'Back to the session' : 'Close'}</Button>
+      </header>
+      <div className="flex min-h-0 flex-1 gap-[1.2vw]">
+        {side(members.slice(0, half))}
+        <section aria-label="The boards" className="flex min-w-0 flex-1 flex-col gap-[0.8vw]">
+          <div className="flex flex-wrap items-center gap-[0.5vw]">
+            {v.boards.map((b) => (
+              <button key={b.id} onClick={() => setPick({ board: b.id, at: null })} className={`rounded-[0.8vw_0.2vw] border px-[0.9vw] py-[0.3vw] text-[1vw] ${b.id === board?.id ? 'border-violet bg-[#1C1636] text-violet' : 'border-line text-dim'}`}>
+                {b.title}
+              </button>
+            ))}
+            {board && board.versions.length > 1 && (
+              <span className="ml-auto flex items-center gap-[0.4vw] font-mono text-[0.9vw] text-dim">
+                <button aria-label="Earlier version" disabled={at === 0} onClick={() => setPick({ board: board.id, at: at - 1 })} className="px-[0.4vw] disabled:opacity-30">
+                  ‹
+                </button>
+                version {at + 1} of {board.versions.length}
+                <button aria-label="Later version" disabled={at === board.versions.length - 1} onClick={() => setPick({ board: board.id, at: at + 1 })} className="px-[0.4vw] disabled:opacity-30">
+                  ›
+                </button>
+              </span>
+            )}
+          </div>
+          <div className="relative min-h-0 flex-1 overflow-hidden rounded-[1.4vw_0.4vw_1.4vw_0.4vw] border-2 border-line bg-[#0B1220]">
+            {version ? (
+              <iframe title={board.title} sandbox="" srcDoc={version.html} className="absolute inset-0 size-full border-0" />
+            ) : (
+              <p className="m-0 grid h-full place-items-center text-[1.4vw] text-dim">Nothing was drawn in this session.</p>
+            )}
+          </div>
+          {version?.why && <p className="m-0 text-[0.95vw] text-dim">{version.why}</p>}
+          {v.wrap && (
+            <div className="grid shrink-0 grid-cols-2 gap-[1.2vw] rounded-[0.8vw] border border-mint px-[1vw] py-[0.6vw] text-[0.95vw]">
+              <div className="min-w-0">
+                <span className="font-bold text-mint">Decided</span>
+                <ul className="m-0 max-h-[12vh] list-disc overflow-auto pl-[1.2vw]">
+                  {v.wrap.decisions.map((d) => (
+                    <li key={d}>{d}</li>
+                  ))}
+                </ul>
+              </div>
+              <div className="min-w-0">
+                <span className="font-bold text-amber">Still open</span>
+                <ul className="m-0 max-h-[12vh] list-disc overflow-auto pl-[1.2vw]">
+                  {v.wrap.open.map((d) => (
+                    <li key={d}>{d}</li>
+                  ))}
+                </ul>
+              </div>
+            </div>
+          )}
+          <Transcript s={v} names={names} all />
         </section>
         {side(members.slice(half))}
       </div>

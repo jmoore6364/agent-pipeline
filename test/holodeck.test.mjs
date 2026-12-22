@@ -14,7 +14,7 @@ writeFileSync(path.join(home, 'repos.json'), JSON.stringify([{ name: 'me/dojo', 
 const holo = await import('../src/holodeck.mjs')
 const { board } = await import('../src/crew.mjs')
 const { proposals } = await import('../src/knowledge.mjs')
-const { _useModel, boardAction, cleanMember, endSession, hearHolo, holoState, panel, removeMember, saveMember, startSession } = holo
+const { _useModel, boardAction, cleanMember, endSession, findPast, hearHolo, holoState, panel, pastSessions, removeMember, resumeSession, saveMember, startSession, viewPast } = holo
 
 // A stand-in for the models: it answers by the shape asked for, and keeps a log.
 const calls = []
@@ -82,7 +82,7 @@ test('the picker chooses who answers; someone named answers without it', async (
   assert.equal(calls[0].who, 'The picker')
 
   calls.length = 0
-  await hearHolo('Senior engineer, how big a change is this?')
+  await hearHolo('Computer, senior engineer, how big a change is this?')
   s = await settled()
   assert.equal(s.messages.at(-1).from, 'senior-engineer')
   assert.ok(!calls.some((c) => c.who === 'The picker'))
@@ -96,7 +96,7 @@ test('a new drawing waits for a yes; versions can be gone back over', async () =
   assert.equal(s.boards[0].versions, 1)
   assert.match(s.messages.at(-1).text, /Say yes/)
 
-  await hearHolo('Yes.')
+  await hearHolo('Computer, yes, put it on the board.') // as said aloud, wake words and all
   s = holoState().session
   assert.equal(s.proposal, null)
   assert.equal(s.boards[0].versions, 2)
@@ -126,7 +126,7 @@ test('something meant for the ship is passed back to it, and left out of the ses
 })
 
 test('wrapping up writes the note, adds the stories as proposals, and tells the heads', async () => {
-  await hearHolo("Let's wrap up")
+  await hearHolo('guess we can wrap up.')
   const s = await settled()
   assert.ok(s.wrap)
   assert.ok(existsSync(s.wrap.file))
@@ -147,4 +147,40 @@ test('ending a session keeps it among the past ones', async () => {
   assert.equal(endSession(), null)
   assert.equal(readdirSync(path.join(home, 'holodeck', 'sessions')).length, 1)
   await assert.rejects(() => hearHolo('hello'), /No Holodeck session/)
+})
+
+test('past sessions are listed, can be looked at, and found by system and topic', () => {
+  const [p] = pastSessions()
+  assert.equal(p.topic, 'signup alerts')
+  assert.equal(p.wrapped, true)
+  assert.equal(p.boards, 1)
+  assert.ok(p.speakers.includes('architect'))
+  assert.equal(findPast({ repo: 'me/dojo' }).id, p.id)
+  assert.equal(findPast({ topic: 'the alerts' }).id, p.id)
+  assert.throws(() => findPast({ topic: 'billing' }), /no past Holodeck session about billing/)
+
+  viewPast(p.id)
+  const v = holoState().viewing
+  assert.equal(v.id, p.id)
+  assert.equal(v.boards[0].versions.length, 3) // every version, for looking back over
+  viewPast(null)
+  assert.equal(holoState().viewing, null)
+})
+
+test('a resumed session carries on where it stopped, and keeps one file when it ends again', async () => {
+  const id = pastSessions()[0].id
+  const s = resumeSession(id)
+  assert.equal(s.id, id)
+  assert.equal(s.boards[0].versions, 3)
+  assert.match(s.messages.at(-1).text, /^Resuming "signup alerts"/)
+  assert.deepEqual(holoState().past.map((p) => p.id), [], 'the open session is not listed as past')
+
+  calls.length = 0
+  pickWho = ['product-lead']
+  await hearHolo('So where did we land?')
+  await settled()
+  assert.match(calls.find((c) => c.who === 'Product lead').prompt, /Resuming "signup alerts"/)
+  endSession()
+  assert.equal(readdirSync(path.join(home, 'holodeck', 'sessions')).length, 1)
+  assert.equal(pastSessions()[0].id, id)
 })

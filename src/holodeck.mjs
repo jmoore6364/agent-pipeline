@@ -15,11 +15,12 @@
 // One session is open at a time. It lives in memory and is saved on every change.
 
 import { randomBytes } from 'node:crypto'
-import { existsSync, mkdirSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
 import path from 'node:path'
 import { HOME, agentEnv, readJson, record, repos, runAsync, takeSlot, writeJson } from './core.mjs'
 import { MODELS, board as crewBoard, getAgent, postNote, slug } from './crew.mjs'
 import { addProposals } from './knowledge.mjs'
+import { stripWake } from './command.mjs'
 
 export const HOLO_DIR = path.join(HOME, 'holodeck')
 const PANEL_FILE = path.join(HOLO_DIR, 'panel.json')
@@ -178,7 +179,18 @@ export function holoState() {
       shown: s.shown,
       proposal: s.proposal,
       wrap: s.wrap
-    }
+    },
+    past: pastSessions().filter((p) => p.id !== s?.id),
+    // The past session being looked at: whole, since the page shows its boards.
+    viewing: (() => {
+      if (!viewing) return null
+      try {
+        return pastSession(viewing)
+      } catch {
+        viewing = null
+        return null
+      }
+    })()
   }
 }
 
@@ -190,6 +202,7 @@ export function startSession({ repo, topic }, hooks = {}) {
   if (!what) throw new Error('Say what the session is about.')
   if (!panel().some((m) => m.enabled)) throw new Error('Every specialist is switched off: turn one on first.')
   if (load()) endSession()
+  viewing = null
   S = { id: newId(), repo: r.name, topic: what, startedAt: now(), messages: [], boards: [], shown: null, proposal: null, busy: null, drawing: null, wrap: null, waiting: [] }
   save()
   turn({ opening: true }, hooks)
@@ -201,10 +214,87 @@ export function endSession() {
   const s = load()
   if (!s) return null
   mkdirSync(ARCHIVE_DIR, { recursive: true })
-  writeJson(path.join(ARCHIVE_DIR, `${s.startedAt.slice(0, 10)}-${slug(short(s.repo))}-${slug(s.topic)}-${s.id}.json`), { ...s, endedAt: now(), busy: null, drawing: null })
+  // Resumed and ended again, a session keeps its one file.
+  for (const f of archiveFiles().filter((f) => f.endsWith(`-${s.id}.json`))) rmSync(path.join(ARCHIVE_DIR, f), { force: true })
+  writeJson(path.join(ARCHIVE_DIR, `${s.startedAt.slice(0, 10)}-${slug(short(s.repo))}-${slug(s.topic)}-${s.id}.json`), { ...s, endedAt: now(), busy: null, drawing: null, waiting: [] })
   S = null
   save()
   return s
+}
+
+// ---------------------------------------------------------------- past sessions
+
+const archiveFiles = () => (existsSync(ARCHIVE_DIR) ? readdirSync(ARCHIVE_DIR).filter((f) => f.endsWith('.json')) : [])
+
+// file name -> summary; a file is read once, not on every look at the state.
+const summaries = new Map()
+
+/** The sessions that have ended, newest first: what each was, not its boards. */
+export function pastSessions() {
+  const files = archiveFiles()
+  for (const f of summaries.keys()) if (!files.includes(f)) summaries.delete(f)
+  for (const f of files) {
+    if (summaries.has(f)) continue
+    const s = readJson(path.join(ARCHIVE_DIR, f), null)
+    if (!s?.id) continue
+    summaries.set(f, {
+      id: s.id,
+      repo: s.repo,
+      topic: s.topic,
+      startedAt: s.startedAt,
+      endedAt: s.endedAt || '',
+      boards: s.boards.length,
+      said: s.messages.filter((m) => m.text).length,
+      wrapped: Boolean(s.wrap),
+      speakers: [...new Set(s.messages.map((m) => m.from).filter((f) => f !== 'you' && f !== 'chair'))]
+    })
+  }
+  return [...summaries.values()].sort((a, b) => (b.endedAt || b.startedAt).localeCompare(a.endedAt || a.startedAt))
+}
+
+/** A past session, whole. */
+export function pastSession(id) {
+  const f = archiveFiles().find((x) => x.endsWith(`-${id}.json`))
+  if (!f) throw new Error('That session is gone.')
+  return readJson(path.join(ARCHIVE_DIR, f), null)
+}
+
+/** The newest past session on a system (any, if none named) whose topic shares words with what was said. */
+export function findPast({ repo, topic } = {}) {
+  const words = (t) => String(t || '').toLowerCase().match(/[a-z0-9]{3,}/g) || []
+  const want = words(topic).filter((w) => !['the', 'session', 'about', 'one', 'last', 'latest'].includes(w))
+  const all = pastSessions().filter((p) => !repo || p.repo === repo || short(p.repo) === short(repo))
+  const hit = want.length ? all.find((p) => want.some((w) => words(p.topic).includes(w))) : all[0]
+  if (!hit) throw new Error(`There is no past Holodeck session${repo ? ` on ${short(repo)}` : ''}${want.length ? ` about ${topic}` : ''}.`)
+  return hit
+}
+
+// The past session on screen, if one is: the page shows it read-only.
+let viewing = null
+
+/** Shows a past session read-only, or closes it (null). */
+export function viewPast(id, hooks = {}) {
+  if (id) pastSession(id) // throws when it is gone
+  viewing = id || null
+  hooks.changed?.()
+  return viewing
+}
+
+/**
+ * Makes a past session the open one again, with its boards and conversation, so it
+ * goes on where it stopped. A session that was open is put away first.
+ */
+export function resumeSession(id, hooks = {}) {
+  const past = pastSession(id)
+  if (load()?.id === id) return holoState().session
+  if (load()) endSession()
+  S = { ...past, endedAt: undefined, busy: null, drawing: null, waiting: [], proposal: null, resumedAt: now() }
+  delete S.endedAt
+  S.messages.push({ from: 'chair', text: `Resuming "${S.topic}" from ${S.startedAt.slice(0, 10)}. Where were we?`, at: now(), resumed: true })
+  save()
+  viewing = null
+  hooks.changed?.()
+  return holoState().session
 }
 
 const say = (from, text, extra = {}) => {
@@ -217,8 +307,10 @@ const say = (from, text, extra = {}) => {
 const YES = /^(yes|yeah|yep|sure|ok(ay)?|do it|go ahead|put it up|put it on the board|apply( it)?|approved?|looks good|make it so)\b/
 const NO = /^(no|nope|not yet|scrap (it|that)|reject( it)?|leave it|don'?t)\b/
 const BACK = /^(go back|undo|previous version|back one|revert( that)?)\b/
-const WRAP = /^(let'?s )?(wrap( it)? up|wrap up the session|sum (it )?up|summari[sz]e( the session)?)\b/
-const END = /^(end|close|leave|exit) (the )?(session|holodeck|meeting)\b/
+// Anywhere in a short sentence: "guess we can wrap up", "ok let's end the session".
+const WRAP = /\b(wrap (it |this |things )?up|sum (it |this )?up|summari[sz]e (it|this|the session)|close (it|this) out)\b/
+const END = /\b(end|close|leave|exit|finish) (the |this )?(session|holodeck|meeting)\b/
+const short_ = (t, n) => t.split(/\s+/).length <= n
 const SHOW = /^(?:show|open|switch to|go to|bring up|pull up)(?: me)?(?: the)? (.+?)(?: board| tab| diagram| one)?$/
 
 /** Where a board's title best matches what was said, if it does. */
@@ -244,7 +336,8 @@ function addressed(text, members) {
 export async function hearHolo(raw, hooks = {}) {
   const s = load()
   if (!s) throw new Error('No Holodeck session is open.')
-  const text = String(raw || '').trim().slice(0, 2000)
+  // Without the wake words: "Computer, yes, put it up" is a yes, "Computer, designer, …" names the designer.
+  const text = stripWake(String(raw || '')).trim().slice(0, 2000)
   const t = text.toLowerCase().replace(/[.!?]+$/, '').trim()
   if (!t) return { said: '' }
   const changed = () => hooks.changed?.()
@@ -281,12 +374,12 @@ export async function hearHolo(raw, hooks = {}) {
       return { said: `"${b.title}" is on the board.` }
     }
   }
-  if (WRAP.test(t)) {
+  if (WRAP.test(t) && short_(t, 10) && !END.test(t)) {
     say('you', text)
     wrapUp(hooks)
     return { said: 'Wrapping up: the chair is writing the design note.' }
   }
-  if (END.test(t)) {
+  if (END.test(t) && short_(t, 10)) {
     endSession()
     changed()
     return { said: 'The session is closed. Its note and boards are kept.', ended: true }
@@ -418,6 +511,8 @@ The others in the room: ${others.map((o) => `${o.name}`).join(', ')}. ${m.reads 
 How to speak: this is spoken aloud in a room, so say one to four sentences, plain and conversational, no markdown or lists. Speak as yourself, to the captain and the others; add what only you would add, agree or disagree with what was said before you, and ask the captain a question when a decision is theirs. Do not repeat what others said.
 
 The board: when the conversation settles something worth seeing (a system diagram, a data model, a flow, a sequence, a screen), ask for it to be drawn with draw_board and draw_change. It is drawn after the turn and goes up only when the captain says yes. Do not ask for a drawing every turn.
+
+Stories: when the captain says "wrap up", the chair writes the session's note and adds the stories agreed to the system's Proposals, for the captain to approve. So name and order the stories in the conversation when it helps, but do not offer to write, file or label them yourself; say they will be in the wrap-up.
 
 ${boardsBrief()}
 

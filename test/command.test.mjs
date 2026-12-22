@@ -249,3 +249,13 @@ test("a pull request's checks come through in a word", () => {
   assert.equal(checksOf([{ conclusion: 'SUCCESS' }, { status: 'IN_PROGRESS', conclusion: '' }]), 'running')
   assert.equal(checksOf([{ status: 'COMPLETED', conclusion: 'FAILURE' }, { status: 'QUEUED' }]), 'failing')
 })
+
+test('Holodeck sessions are started, opened and resumed by plain words', () => {
+  const repos = [{ name: 'me/dojo' }, { name: 'me/coin-op' }]
+  assert.deepEqual(quickMatch('Holodeck session on dojo about signup alerts.', repos), { id: 'holodeck-start', args: { repo: 'me/dojo', topic: 'signup alerts' } })
+  assert.deepEqual(quickMatch('open the holodeck', repos), { id: 'open', args: { screen: 'holodeck' } })
+  assert.deepEqual(quickMatch('Open the last holodeck session on coin-op', repos), { id: 'holodeck-open', args: { repo: 'me/coin-op' } })
+  assert.deepEqual(quickMatch('Resume the launcher session', repos), { id: 'holodeck-resume', args: { topic: 'launcher' } })
+  assert.deepEqual(quickMatch('pick up the holodeck session on coin op', repos), { id: 'holodeck-resume', args: { repo: 'me/coin-op' } })
+  assert.deepEqual(quickMatch('show the bridge', repos), { id: 'open', args: { screen: 'bridge' } })
+})
