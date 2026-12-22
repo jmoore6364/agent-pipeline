@@ -106,7 +106,7 @@ export default function Comms({ comms, crew, voice, fail, go, big = false }) {
             </Button>
           </div>
         )}
-        <VoiceBar voice={voice} crew={crew} fail={fail} go={go} replyAt={lastReplyAt} big />
+        <VoiceBar voice={voice} crew={crew} fail={fail} go={go} replyAt={lastReplyAt} waiting={Boolean(pending)} big />
       </section>
     )
   }
@@ -144,7 +144,7 @@ export default function Comms({ comms, crew, voice, fail, go, big = false }) {
           </Button>
         </div>
       )}
-      <VoiceBar voice={voice} crew={crew} fail={fail} go={go} replyAt={lastReplyAt} />
+      <VoiceBar voice={voice} crew={crew} fail={fail} go={go} replyAt={lastReplyAt} waiting={Boolean(pending)} />
       <form
         className="mt-2.5 flex gap-2"
         onSubmit={(e) => {
@@ -175,6 +175,8 @@ export default function Comms({ comms, crew, voice, fail, go, big = false }) {
 const AWAKE_MS = 8000
 // After the ship answers, a follow-up needs no wake word for this long, and each one starts it again.
 const FOLLOW_MS = 10000
+// After a read-back, which needs a confirm or cancel, it waits longer.
+const CONFIRM_FOLLOW_MS = 30000
 // How long a conversation waits for its answer (the first officer can take a while) before it ends.
 const ANSWER_WAIT_MS = 120000
 
@@ -183,7 +185,7 @@ const ANSWER_WAIT_MS = 120000
  * "Captain to bridge"; holding Talk (or the ` key) acts on anything said while held.
  * What was heard shows as a caption, so you can see it understood before it acts.
  */
-function VoiceBar({ voice, crew, fail, go, replyAt, big = false }) {
+function VoiceBar({ voice, crew, fail, go, replyAt, waiting = false, big = false }) {
   const [listening, setListening] = useState(false)
   const [level, setLevel] = useState(0)
   const [talking, setTalking] = useState(false)
@@ -197,16 +199,21 @@ function VoiceBar({ voice, crew, fail, go, replyAt, big = false }) {
   // word, for FOLLOW_MS after its answer ends. Ten quiet seconds, or Escape, and it needs the wake word again.
   const talkUntil = useRef(0)
   const followTimer = useRef(null)
+  const waitingRef = useRef(waiting)
+  useEffect(() => {
+    waitingRef.current = waiting
+  }, [waiting])
   const followUp = useCallback(() => {
     if (!mic.current || Date.now() > talkUntil.current) return
-    awakeUntil.current = Date.now() + FOLLOW_MS
+    const wait = waitingRef.current ? CONFIRM_FOLLOW_MS : FOLLOW_MS
+    awakeUntil.current = Date.now() + wait
     setCaption({ text: 'Go on, listening…', kind: 'awake' })
     clearTimeout(followTimer.current)
     followTimer.current = setTimeout(() => {
       if (Date.now() < awakeUntil.current) return // a follow-up started it again
       talkUntil.current = 0
       setCaption((c) => (c?.kind === 'awake' ? null : c))
-    }, FOLLOW_MS + 100)
+    }, wait + 100)
   }, [])
   const endTalk = () => {
     talkUntil.current = 0
@@ -280,7 +287,10 @@ function VoiceBar({ voice, crew, fail, go, replyAt, big = false }) {
 
   const heard = useCallback(
     async (pcm, how) => {
-      const mode = how === 'ptt' ? 'ptt' : Date.now() < awakeUntil.current ? 'awake' : 'wake'
+      // Whether it was inside the window is judged by when you started speaking: the clip
+      // arrives only after you stop and a moment of quiet follows.
+      const began = Date.now() - (pcm.byteLength / 2 / 16000) * 1000 // 16-bit samples, 16 kHz
+      const mode = how === 'ptt' ? 'ptt' : began < awakeUntil.current ? 'awake' : 'wake'
       setCaption({ text: 'Hearing…', kind: 'working' })
       try {
         const out = await sendUtterance(pcm, mode)
