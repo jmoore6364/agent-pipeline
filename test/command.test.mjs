@@ -120,6 +120,11 @@ test('hold reasons reach the first officer as words', () => {
   assert.match(pic.repos[0].prs[0].held, /^Touches sign-in/)
 })
 
+test('the officer knows which branch a pull request is on, where it merges, and its stories', () => {
+  const pic = shipPicture({ repos: [{ name: 'o/dojo', approvals: [{ number: 609, title: 'Alerts', level: 'normal', branch: 'agent/batch-12', into: 'dev', stories: [{ number: 601 }, { number: 602 }] }] }] })
+  assert.deepEqual(pic.repos[0].prs[0], { number: 609, title: 'Alerts', branch: 'agent/batch-12', into: 'dev', stories: [601, 602], risk: 'normal', held: '' })
+})
+
 test("the ship's own words, heard back, are not a command", async () => {
   const { echoOf } = await import('../src/command.mjs')
   const at = new Date().toISOString()

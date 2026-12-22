@@ -387,7 +387,15 @@ export function shipPicture(state) {
       working: (r.status?.work || []).map((w) => `${w.key} ${w.stage || ''}`.trim()),
       queued: (r.issues || []).filter((i) => i.state === 'ready').map((i) => ({ number: i.number, title: i.title })),
       blocked: (r.issues || []).filter((i) => i.state === 'blocked').map((i) => ({ number: i.number, title: i.title })),
-      prs: (r.approvals || []).map((p) => ({ number: p.number, title: p.title, risk: p.level, held: p.held || p.level === 'held' ? holdText(p.reasons) : '' })),
+      prs: (r.approvals || []).map((p) => ({
+        number: p.number,
+        title: p.title,
+        branch: p.branch || '', // the pull request's own branch
+        into: p.into || '', // the branch it merges into
+        stories: (p.stories || []).map((x) => x.number),
+        risk: p.level,
+        held: p.held || p.level === 'held' ? holdText(p.reasons) : ''
+      })),
       setupFailure: r.setupFailure?.title || ''
     })),
     crewAsks: (state.crew?.pending || []).map((p) => ({ id: p.id, text: p.text })),
@@ -423,7 +431,7 @@ Screens for open: ${SCREENS.join(', ')} (screen is the big screen, for the proje
 
 The crew below stand at stations on the Deck: when the captain names a station ("science", "engineering", "operations"), they mean the crew member at it, not a system. Ask a crew member something with crew-ask.
 ${spoken ? `\nThe captain spoke this; it reached you through speech recognition, which mishears names and small words ("musicians" for Musicianist, "see" for "show"). Read it as what they most likely meant, using the names below. When two readings are both likely and the difference matters, ask which they meant, in a few words.\n` : ''}
-When the captain asks a question, answer it from the ship below and give no commands. When they ask for something, give the commands and say briefly what you are doing. Showing a screen changes nothing, so when the captain most likely wants to see something, open it without asking ("free the deck" is "view the deck"). For anything that changes something, when it is unclear which system or number they mean, ask instead of guessing. Never invent pull request or story numbers.
+When the captain asks a question, answer it from the ship below and give no commands. When they ask for something, give the commands and say briefly what you are doing. Showing a screen changes nothing, so when the captain most likely wants to see something, open it without asking ("free the deck" is "view the deck"). For anything that changes something, when it is unclear which system or number they mean, ask instead of guessing. Never invent pull request or story numbers. Write branch, file and system names exactly as they are (story/608-new-alerts, not "story slash 608"): your answer is shown as text and the voice says it aloud by itself.
 
 # The ship now
 \`\`\`json

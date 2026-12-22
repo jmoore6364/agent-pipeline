@@ -217,6 +217,7 @@ export function spoken(text) {
     .replace(/\*\*|__|~~/g, '')
     .replace(/^\s*(#+|>|[-*]\s)\s*/gm, '')
     .replace(/(?<![\w/.])(?=[\w-]*\d)[\w-]+\/([\w.-]+)(?![\w/])/g, '$1') // owner/repo (a GitHub login, with digits) is just repo
+    .replace(/(?<![\w/.])[\w.-]+(?:\/[\w.-]+)+/g, (m) => m.replace(/[/_-]+/g, ' ')) // a branch or path: story/608-new-alerts is "story 608 new alerts"
     .replace(/#(\d+)/g, 'number $1')
     .replace(/\s+/g, ' ')
     .trim()
