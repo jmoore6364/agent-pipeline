@@ -1,0 +1,150 @@
+// The Holodeck: the panel, a session's turns, the board and its versions, and wrapping up.
+import assert from 'node:assert/strict'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, writeFileSync } from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
+import { test } from 'node:test'
+
+const home = mkdtempSync(path.join(os.tmpdir(), 'ap-holo-'))
+process.env.AGENT_PIPELINE_HOME = home
+const code = path.join(home, 'dojo')
+mkdirSync(code)
+writeFileSync(path.join(home, 'repos.json'), JSON.stringify([{ name: 'me/dojo', path: code }]))
+
+const holo = await import('../src/holodeck.mjs')
+const { board } = await import('../src/crew.mjs')
+const { proposals } = await import('../src/knowledge.mjs')
+const { _useModel, boardAction, cleanMember, endSession, hearHolo, holoState, panel, removeMember, saveMember, startSession } = holo
+
+// A stand-in for the models: it answers by the shape asked for, and keeps a log.
+const calls = []
+let pickShip = false
+let pickWho = ['designer']
+_useModel(async ({ who, schema, prompt }) => {
+  calls.push({ who, kind: Object.keys(schema.properties).join(','), prompt })
+  if (schema.properties.ship) return { speakers: pickWho, ship: pickShip }
+  if (schema.properties.say) return { say: `${who} has a view.`, draw_board: who === 'Architect' ? 'System overview' : '', draw_change: 'the parts' }
+  if (schema.properties.html) return { title: 'System overview', html: `<svg><text>v${calls.length}</text></svg>`, why: 'Shows the parts.' }
+  return {
+    summary: 'We designed the alerts.',
+    decisions: ['Alerts go through a queue.'],
+    open_questions: ['Which email provider?'],
+    stories: [{ title: 'Queue signup alerts', why: 'So a slow provider does not block signups.', criteria: ['A signup returns before the alert is sent.'] }],
+    for_heads: [{ head: 'setup-doctor', says: 'A new alerts queue is planned.' }]
+  }
+})
+
+const settled = async () => {
+  for (let i = 0; i < 200; i++) {
+    const s = holoState().session
+    if (!s || (!s.busy && !s.drawing)) return s
+    await new Promise((r) => setTimeout(r, 5))
+  }
+  throw new Error('the session never settled')
+}
+
+test('the panel starts with five specialists, each under a head, and can be changed', () => {
+  const p = panel()
+  assert.deepEqual(p.map((m) => m.id), ['architect', 'systems-engineer', 'senior-engineer', 'designer', 'product-lead'])
+  assert.deepEqual(p.map((m) => m.head), ['setup-doctor', 'setup-doctor', 'base-keeper', 'triage', 'steward'])
+  assert.equal(p.find((m) => m.id === 'product-lead').reads, false)
+  assert.throws(() => cleanMember({ name: 'Steward', role: 'x' }), /crew member/)
+  const added = saveMember({ name: 'Security engineer', role: 'You look for what could be abused.', head: 'base-keeper', model: 'claude-opus-5-5' }, { isNew: true })
+  assert.equal(added.id, 'security-engineer')
+  assert.equal(holoState().panel.find((m) => m.id === 'security-engineer').station, 'Engineering')
+  saveMember({ ...added, enabled: false })
+  assert.equal(panel().find((m) => m.id === 'security-engineer').enabled, false)
+  removeMember('security-engineer')
+  assert.equal(panel().length, 5)
+})
+
+test('a session opens with the architect and product lead, and the first board goes straight up', async () => {
+  calls.length = 0
+  const s = startSession({ repo: 'me/dojo', topic: 'signup alerts' })
+  assert.equal(s.topic, 'signup alerts')
+  const done = await settled()
+  assert.deepEqual(done.messages.filter((m) => !m.board).map((m) => m.from), ['architect', 'product-lead'])
+  assert.equal(done.boards.length, 1)
+  assert.equal(done.boards[0].title, 'System overview')
+  assert.equal(done.shown, done.boards[0].id)
+  assert.equal(done.proposal, null)
+  // The architect may read the code; the product lead may not.
+  assert.match(calls.find((c) => c.who === 'Architect').prompt, /You may read the code/)
+  assert.match(calls.find((c) => c.who === 'Product lead').prompt, /You do not read the code/)
+})
+
+test('the picker chooses who answers; someone named answers without it', async () => {
+  calls.length = 0
+  pickWho = ['designer']
+  await hearHolo('What does someone signing up see when it fails?')
+  let s = await settled()
+  assert.equal(s.messages.at(-1).from, 'designer')
+  assert.equal(calls[0].who, 'The picker')
+
+  calls.length = 0
+  await hearHolo('Senior engineer, how big a change is this?')
+  s = await settled()
+  assert.equal(s.messages.at(-1).from, 'senior-engineer')
+  assert.ok(!calls.some((c) => c.who === 'The picker'))
+})
+
+test('a new drawing waits for a yes; versions can be gone back over', async () => {
+  pickWho = ['architect']
+  await hearHolo('Can we add a queue between signup and the alerts?')
+  let s = await settled()
+  assert.ok(s.proposal, 'a drawing is waiting')
+  assert.equal(s.boards[0].versions, 1)
+  assert.match(s.messages.at(-1).text, /Say yes/)
+
+  await hearHolo('Yes.')
+  s = holoState().session
+  assert.equal(s.proposal, null)
+  assert.equal(s.boards[0].versions, 2)
+  assert.equal(s.boards[0].at, 1)
+
+  const out = await hearHolo('Go back')
+  assert.match(out.said, /version 1/)
+  assert.equal(holoState().session.boards[0].at, 0)
+  boardAction({ action: 'version', board: s.boards[0].id, version: 1 })
+  assert.equal(holoState().session.boards[0].at, 1)
+
+  // A drawing put up from the page is said in the conversation too, so the wrap-up knows.
+  await hearHolo('Architect, one more version please.')
+  await settled()
+  boardAction({ action: 'apply' })
+  assert.match(holoState().session.messages.at(-1).text, /^Yes, put "System overview" on the board/)
+  assert.equal(holoState().session.boards[0].versions, 3)
+})
+
+test('something meant for the ship is passed back to it, and left out of the session', async () => {
+  pickShip = true
+  const before = holoState().session.messages.length
+  const out = await hearHolo('Start the peach runner')
+  assert.equal(out.ship, true)
+  assert.equal(holoState().session.messages.length, before)
+  pickShip = false
+})
+
+test('wrapping up writes the note, adds the stories as proposals, and tells the heads', async () => {
+  await hearHolo("Let's wrap up")
+  const s = await settled()
+  assert.ok(s.wrap)
+  assert.ok(existsSync(s.wrap.file))
+  const note = readFileSync(s.wrap.file, 'utf8')
+  assert.match(note, /# signup alerts/)
+  assert.match(note, /Alerts go through a queue/)
+  assert.match(note, /\[System overview\]\(system-overview\.html\)/)
+  assert.ok(existsSync(path.join(path.dirname(s.wrap.file), 'system-overview.html')))
+  assert.deepEqual(proposals('me/dojo').map((p) => [p.title, p.source]), [['Queue signup alerts', 'holodeck']])
+  assert.ok(board().some((n) => n.from === 'setup-doctor' && /alerts queue/.test(n.says)))
+  assert.match(s.messages.at(-1).text, /1 story is waiting/)
+})
+
+test('ending a session keeps it among the past ones', async () => {
+  const out = await hearHolo('End the session')
+  assert.equal(out.ended, true)
+  assert.equal(holoState().session, null)
+  assert.equal(endSession(), null)
+  assert.equal(readdirSync(path.join(home, 'holodeck', 'sessions')).length, 1)
+  await assert.rejects(() => hearHolo('hello'), /No Holodeck session/)
+})

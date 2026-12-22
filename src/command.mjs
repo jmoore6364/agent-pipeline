@@ -14,7 +14,7 @@ const FILE = path.join(HOME, 'command.json')
 const KEEP = 200
 const CONFIRM_MS = 3 * 60_000
 
-export const SCREENS = ['bridge', 'system', 'deck', 'queue', 'approvals', 'agents', 'crew', 'skills', 'memory', 'proposals', 'usage', 'evals', 'runs', 'limits', 'screen']
+export const SCREENS = ['bridge', 'system', 'deck', 'queue', 'approvals', 'agents', 'crew', 'skills', 'memory', 'proposals', 'usage', 'evals', 'runs', 'limits', 'screen', 'holodeck']
 
 /**
  * What can be done by command. `risk: 'confirm'` is read back and waits for a yes.
@@ -25,6 +25,12 @@ export const COMMANDS = {
   open: {
     help: 'Show a screen, or a system (repo): { screen, repo? }',
     view: (a) => ({ screen: SCREENS.includes(a.screen) ? a.screen : a.repo ? 'system' : 'bridge', repo: a.repo || null })
+  },
+  'holodeck-start': {
+    help: 'Open a design session in the Holodeck: the design panel (architect, systems engineer, senior engineer, designer, product lead) works through a topic on a system with the captain: { repo, topic }',
+    call: (a) => ['/api/holodeck/start', { repo: a.repo, topic: a.topic }],
+    view: () => ({ screen: 'holodeck' }),
+    said: (a) => `Opening the Holodeck on ${short(a.repo)}: ${a.topic}. The panel is gathering.`
   },
   'runner-start': {
     help: "Start a system's runner: { repo }",
@@ -149,7 +155,7 @@ export function repoByWord(word, repos) {
   return name ? repos.find((r) => short(r.name) === name) || null : null
 }
 
-const SCREEN_WORDS = { 'big screen': 'screen', big: 'screen', main: 'screen', viewscreen: 'screen', 'main screen': 'screen', screen: 'screen', bridge: 'bridge', deck: 'deck', crew: 'crew', queue: 'queue', approvals: 'approvals', agents: 'agents', chats: 'agents', skills: 'skills', memory: 'memory', proposals: 'proposals', usage: 'usage', evals: 'evals', runs: 'runs', limits: 'limits', settings: 'limits' }
+const SCREEN_WORDS = { 'big screen': 'screen', big: 'screen', main: 'screen', viewscreen: 'screen', 'main screen': 'screen', screen: 'screen', bridge: 'bridge', deck: 'deck', crew: 'crew', queue: 'queue', approvals: 'approvals', agents: 'agents', chats: 'agents', skills: 'skills', memory: 'memory', proposals: 'proposals', usage: 'usage', evals: 'evals', runs: 'runs', limits: 'limits', settings: 'limits', holodeck: 'holodeck', 'holo deck': 'holodeck', 'design room': 'holodeck' }
 
 /**
  * The plain forms, matched without asking an agent. Returns { id, args } or null.
@@ -171,6 +177,10 @@ export function quickMatch(text, repos) {
     const screen = closest(m[1], Object.keys(SCREEN_WORDS))
     if (screen) return { id: 'open', args: { screen: SCREEN_WORDS[screen] } }
     return null
+  }
+  if ((m = /^(?:open (?:the |a )?(?:holodeck|holo deck)|(?:start |open |begin )?(?:a |the )?(?:holodeck|holo deck|design) session)(?: on| for| with| in)? ([a-z0-9 -]+?)(?:[:,]| about| on| for| to discuss| topic)\s*(.+)$/.exec(t))) {
+    const repo = repoByWord(m[1], repos)
+    return repo ? { id: 'holodeck-start', args: { repo: repo.name, topic: m[2].trim() } } : null
   }
   if ((m = /^(start|stop) (?:the )?([a-z0-9 -]+?) runner$/.exec(t)) || (m = /^(start|stop) (?:the )?runner (?:on|for|in) ([a-z0-9 -]+)$/.exec(t))) {
     const repo = repoByWord(m[2], repos)
@@ -223,6 +233,7 @@ function check(cmd, ship) {
     if (repo) a.repo = repo.name
   }
   for (const k of ['number', 'issue']) if (k in a && a[k] != null) a[k] = Number(a[k])
+  if (cmd.id === 'holodeck-start' && !String(a.topic || '').trim()) throw new Error('What should the session be about?')
   if (cmd.id === 'send-back') {
     const pr = ship.repos.find((r) => r.name === a.repo)?.prs.find((p) => p.number === a.number && p.from === 'pipeline')
     if (!pr) throw new Error(`${short(a.repo)} has no open pull request #${a.number} from the pipeline.`)
@@ -262,10 +273,10 @@ function check(cmd, ship) {
  */
 async function execute(cmd, ship, dispatch) {
   const spec = COMMANDS[cmd.id]
-  if (spec.view) return { said: '', view: spec.view(cmd.args) }
+  if (spec.view && !spec.call) return { said: '', view: spec.view(cmd.args) }
   const [route, body] = spec.call(cmd.args)
   const done = await dispatch(route, body)
-  return { said: spec.said(cmd.args, ship, done) }
+  return { said: spec.said(cmd.args, ship, done), ...(spec.view ? { view: spec.view(cmd.args) } : {}) }
 }
 
 /**

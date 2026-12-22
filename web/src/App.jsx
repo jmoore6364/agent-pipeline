@@ -10,6 +10,7 @@ import Bridge from './views/Bridge.jsx'
 import Crew from './views/Crew.jsx'
 import Deck from './views/Deck.jsx'
 import Evals from './views/Evals.jsx'
+import Holodeck from './views/Holodeck.jsx'
 import Limits from './views/Limits.jsx'
 import Memory from './views/Memory.jsx'
 import Proposals from './views/Proposals.jsx'
@@ -36,7 +37,9 @@ const VIEWS = [
   { id: 'runs', name: 'Runs', view: Runs },
   { id: 'limits', name: 'Limits', view: Limits },
   // For the projector: no sidebar, sized to the screen, run by voice.
-  { id: 'screen', name: 'Big screen', view: Screen, ship: true, full: true }
+  { id: 'screen', name: 'Big screen', view: Screen, ship: true, full: true },
+  // A design session with the design panel: a board in the middle, the panel either side.
+  { id: 'holodeck', name: 'Holodeck', view: Holodeck, ship: true, full: true }
 ]
 
 const TOAST_EDGE = { mint: 'border-mint', amber: 'border-amber', coral: 'border-coral', cyan: 'border-cyan' }
@@ -564,7 +567,7 @@ export default function App() {
             </motion.div>
           </AnimatePresence>
         )}
-        {state && <Comms comms={state.comms} crew={state.crew} voice={state.voice} fail={fail} go={go} big={Boolean(current.full)} />}
+        {state && <Comms comms={state.comms} crew={state.crew} voice={state.voice} holodeck={state.holodeck} fail={fail} go={go} big={Boolean(current.full)} />}
       </main>
 
       <div aria-live="polite" className="pointer-events-none fixed right-5 bottom-44 z-50 flex w-[min(380px,calc(100vw-40px))] flex-col gap-2">
