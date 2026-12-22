@@ -23,7 +23,7 @@ import { approvalsFor, evidenceState, noteEvidence } from './approvals.mjs'
 import { autoMergeTick, holdMerge, mergeSoon, plannedMerge, reasonText } from './automerge.mjs'
 import { baseFix, fixPrompt, startBaseFix } from './basefix.mjs'
 import { chatAgent, chatOf, clearStaleRun, closeNote, crewSummary, crewTick, decidePending, deleteAgent, eventsBetween, getAgent, listAgents, observe, onCrewEvent, postNote, runAgent, saveAgent, seedCrew } from './crew.mjs'
-import { STATIONS, askOfficer, commsState, echoOf, hear, readComms, shipPicture } from './command.mjs'
+import { STATIONS, askOfficer, checksOf, commsState, echoOf, hear, readComms, shipPicture } from './command.mjs'
 import { cleanSpeech, quietNow, speechSettings, stopEars, synthesize, transcribe, voiceFor, voiceList, voiceStatus, wakeOf, warmEars } from './voice.mjs'
 import { discordStatus, forgetToken, openThread, refreshCommands, saveToken, say, sendTest, sendTo, startDiscord, startPairing, stopDiscord } from './discord.mjs'
 import { answerMessage, chatOpening, costText, lookCap, guessRepo, lookById, lookByThread, lookRunning, lookToProposal, lookToStory, newLook, runLook, setLook } from './look.mjs'
@@ -851,6 +851,13 @@ async function releaseFor(repo) {
   return entry
 }
 
+/** The release settings a state is built with: read once in the background, so comms knows each repo's development branch before its panel is opened. */
+function loadRelease(repo) {
+  releaseConfigs.set(repo.name, { rs: null, loading: true })
+  releaseFor(repo).then(pushState, () => {})
+  return releaseConfigs.get(repo.name)
+}
+
 async function releaseRequired(repo) {
   const { rs, error } = await releaseFor(repo)
   if (!rs) throw new Error(error || `Release is not set up for this repo: add a release block to its ${CONFIG_NAME}.`)
@@ -895,7 +902,7 @@ function state() {
         baseFix: baseFix(repo.name),
         // The branch stories start from, and where that is set: config, limits, or '' for GitHub's default.
         base: baseSetting(repo.name, issuesFor(repo).cfg),
-        release: releaseState(repo.name, releaseConfigs.get(repo.name)),
+        release: releaseState(repo.name, releaseConfigs.get(repo.name) ?? loadRelease(repo)),
         log: existsSync(paths.log) ? tail(readFileSync(paths.log, 'utf8').slice(-40_000), 60) : '',
         issues,
         prs,
@@ -1456,14 +1463,41 @@ async function command(text, { spoken = false } = {}) {
     return out
   }
   const officer = getAgent('crew-lead')?.name || 'First officer'
+  const ship = shipPicture(state())
+  await withChecks(ship)
   const out = await hear(text, {
-    ship: shipPicture(state()),
+    ship,
     dispatch,
     officer,
     ask: (said, earlier, ship) => askOfficer(said, earlier, ship, { officer, spoken }).finally(() => pushState())
   })
   pushState()
   return out
+}
+
+// repo name -> { at, checks: Map(number -> passing | failing | running | none) }.
+// Checks cost GitHub far more than the rest of a pull request, so they are read
+// only when comms is spoken to, and at most once a minute for each system.
+const checksCache = new Map()
+
+async function withChecks(ship) {
+  await Promise.all(
+    ship.repos.filter((r) => r.prs.length).map(async (r) => {
+      let entry = checksCache.get(r.name)
+      if (!entry || Date.now() - entry.at > 60_000) {
+        const repo = repos().find((x) => x.name === r.name)
+        if (!repo) return
+        try {
+          const list = JSON.parse(await ghAsync(repo.path, ['pr', 'list', '--state', 'open', '--limit', '30', '--json', 'number,statusCheckRollup']))
+          entry = { at: Date.now(), checks: new Map(list.map((pr) => [pr.number, checksOf(pr.statusCheckRollup)])) }
+          checksCache.set(r.name, entry)
+        } catch {
+          return
+        }
+      }
+      for (const pr of r.prs) pr.checks = entry.checks.get(pr.number) || 'unknown'
+    })
+  )
 }
 
 async function handle(method, url, body) {

@@ -16,6 +16,7 @@ export default function Comms({ comms, crew, voice, fail, go, big = false }) {
   const [sending, setSending] = useState(false)
   const input = useRef(null)
   const messages = comms?.messages || []
+  const lastReplyAt = messages.filter((m) => m.from === 'ship').at(-1)?.at ?? null
   const pending = comms?.pending || null
   const thinking = Boolean(comms?.busy)
 
@@ -105,7 +106,7 @@ export default function Comms({ comms, crew, voice, fail, go, big = false }) {
             </Button>
           </div>
         )}
-        <VoiceBar voice={voice} crew={crew} fail={fail} go={go} big />
+        <VoiceBar voice={voice} crew={crew} fail={fail} go={go} replyAt={lastReplyAt} big />
       </section>
     )
   }
@@ -143,7 +144,7 @@ export default function Comms({ comms, crew, voice, fail, go, big = false }) {
           </Button>
         </div>
       )}
-      <VoiceBar voice={voice} crew={crew} fail={fail} go={go} />
+      <VoiceBar voice={voice} crew={crew} fail={fail} go={go} replyAt={lastReplyAt} />
       <form
         className="mt-2.5 flex gap-2"
         onSubmit={(e) => {
@@ -172,13 +173,17 @@ export default function Comms({ comms, crew, voice, fail, go, big = false }) {
 }
 
 const AWAKE_MS = 8000
+// After the ship answers, a follow-up needs no wake word for this long, and each one starts it again.
+const FOLLOW_MS = 10000
+// How long a conversation waits for its answer (the first officer can take a while) before it ends.
+const ANSWER_WAIT_MS = 120000
 
 /**
  * Voice controls: Listen keeps the mic open and acts on what starts with "Computer" or
  * "Captain to bridge"; holding Talk (or the ` key) acts on anything said while held.
  * What was heard shows as a caption, so you can see it understood before it acts.
  */
-function VoiceBar({ voice, crew, fail, go, big = false }) {
+function VoiceBar({ voice, crew, fail, go, replyAt, big = false }) {
   const [listening, setListening] = useState(false)
   const [level, setLevel] = useState(0)
   const [talking, setTalking] = useState(false)
@@ -188,15 +193,46 @@ function VoiceBar({ voice, crew, fail, go, big = false }) {
   const [speaks, setSpeaks] = useState(voiceOn)
   const [speaking, setSpeaking] = useState(false)
 
-  // While the ship talks, the mic does not listen, so it never hears itself.
+  // A conversation: after you say something the ship acts on, it keeps listening without the wake
+  // word, for FOLLOW_MS after its answer ends. Ten quiet seconds, or Escape, and it needs the wake word again.
+  const talkUntil = useRef(0)
+  const followTimer = useRef(null)
+  const followUp = useCallback(() => {
+    if (!mic.current || Date.now() > talkUntil.current) return
+    awakeUntil.current = Date.now() + FOLLOW_MS
+    setCaption({ text: 'Go on, listening…', kind: 'awake' })
+    clearTimeout(followTimer.current)
+    followTimer.current = setTimeout(() => {
+      if (Date.now() < awakeUntil.current) return // a follow-up started it again
+      talkUntil.current = 0
+      setCaption((c) => (c?.kind === 'awake' ? null : c))
+    }, FOLLOW_MS + 100)
+  }, [])
+  const endTalk = () => {
+    talkUntil.current = 0
+    awakeUntil.current = 0
+    clearTimeout(followTimer.current)
+  }
+  useEffect(() => () => clearTimeout(followTimer.current), [])
+
+  // While the ship talks, the mic does not listen, so it never hears itself; when it stops, a conversation goes on.
   useEffect(
     () =>
       onSpeaking((on) => {
         setSpeaking(on)
         mic.current?.hold(on)
+        if (!on) followUp()
       }),
-    []
+    [followUp]
   )
+
+  // An answer that is not spoken (voice off, or "On screen.") opens the window as soon as it arrives.
+  const firstReply = useRef(replyAt)
+  useEffect(() => {
+    if (replyAt === firstReply.current) return
+    firstReply.current = null
+    if (!speaking) followUp()
+  }, [replyAt]) // eslint-disable-line react-hooks/exhaustive-deps
 
   // When the ship cannot speak, say why where you are looking.
   useEffect(() => onSpeechProblem((why) => why && setCaption({ text: why, kind: 'error' })), [])
@@ -213,7 +249,12 @@ function VoiceBar({ voice, crew, fail, go, big = false }) {
 
   // Escape stops the ship mid-sentence.
   useEffect(() => {
-    const onKey = (e) => e.key === 'Escape' && hush()
+    const onKey = (e) => {
+      if (e.key !== 'Escape') return
+      endTalk() // before hush, so the end of speech does not open the window again
+      setCaption((c) => (c?.kind === 'awake' ? null : c))
+      hush()
+    }
     addEventListener('keydown', onKey)
     return () => removeEventListener('keydown', onKey)
   }, [])
@@ -258,7 +299,10 @@ function VoiceBar({ voice, crew, fail, go, big = false }) {
         if (out.echo) return setCaption({ text: `${out.text} (the ship's own voice, ignored)`, kind: 'ignored' })
         if (!out.heard) return setCaption({ text: out.text, kind: 'ignored' })
         if (out.reply?.quiet) return setCaption({ text: out.reply.text, kind: 'working' })
-        awakeUntil.current = 0
+        // Acted on: the conversation stays open until the answer, then for a follow-up after it.
+        talkUntil.current = Date.now() + ANSWER_WAIT_MS
+        awakeUntil.current = Date.now() + ANSWER_WAIT_MS
+        clearTimeout(followTimer.current)
         setCaption({ text: out.text, kind: 'heard' })
         if (out.reply?.view && SCREENS.has(out.reply.view.screen)) go(out.reply.view)
       } catch (error) {

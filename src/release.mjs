@@ -677,6 +677,8 @@ async function dispatch({ repo, step, entry, facts, sha, say, stage, record, can
 export function releaseState(name, entry) {
   return {
     enabled: Boolean(entry?.rs),
+    // The development branch production is promoted from: where updates aimed at production are brought.
+    promoteFrom: entry?.rs?.promoteFrom || null,
     error: entry?.error || null,
     jobs: releaseRecords(name).jobs.slice(0, 20)
   }

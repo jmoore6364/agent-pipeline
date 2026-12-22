@@ -7,12 +7,21 @@ import { test } from 'node:test'
 
 const home = mkdtempSync(path.join(os.tmpdir(), 'ap-command-'))
 process.env.AGENT_PIPELINE_HOME = home
-const { COMMANDS, askPrompt, commsState, hear, holdText, quickMatch, repoByWord, shipPicture, stripWake } = await import('../src/command.mjs')
+const { COMMANDS, askPrompt, checksOf, commsState, hear, holdText, quickMatch, repoByWord, shipPicture, stripWake } = await import('../src/command.mjs')
 
 const repos = [
-  { name: 'jmoore6364/coin-op', prs: [{ number: 64, title: 'Preview launcher', held: '' }] },
+  { name: 'jmoore6364/coin-op', prs: [{ number: 64, title: 'Preview launcher', from: 'pipeline', held: '' }] },
   { name: 'jmoore6364/peach', prs: [] },
-  { name: 'jmoore6364/dojo', prs: [{ number: 809, title: 'Big change', held: 'touches a protected file' }] }
+  {
+    name: 'jmoore6364/dojo',
+    promoteFrom: 'dev',
+    prs: [
+      { number: 809, title: 'Big change', from: 'pipeline', held: 'touches a protected file' },
+      { number: 610, title: 'Bump semver', from: 'dependabot', into: 'main' },
+      { number: 611, title: 'Bump actions', from: 'dependabot', into: 'dev', checks: 'passing' },
+      { number: 612, title: 'Bump vite', from: 'dependabot', into: 'main' }
+    ]
+  }
 ]
 const ship = { repos, crewAsks: [], crew: [], model: 'claude-sonnet-5-5' }
 
@@ -60,7 +69,7 @@ test('a merge is read back and waits for a yes', async () => {
   const r = recorder()
   const asked = await hear('merge dojo 809', { ship, dispatch: r.dispatch, ask: noAgent })
   assert.equal(r.calls.length, 0)
-  assert.match(asked.text, /Merge dojo #809, "Big change". It is held: touches a protected file\? Merging cannot be undone/)
+  assert.match(asked.text, /Merge dojo #809, "Big change"\? It is held: touches a protected file. Merging cannot be undone/)
   assert.ok(commsState().pending)
   const done = await hear('confirm', { ship, dispatch: r.dispatch, ask: noAgent })
   assert.deepEqual(r.calls, [['/api/approvals', { repo: 'jmoore6364/dojo', number: 809, action: 'approve' }]])
@@ -118,6 +127,19 @@ test('hold reasons reach the first officer as words', () => {
   assert.equal(holdText(reasons), 'Touches sign-in (src/auth/login.ts, src/auth/session.ts); Changes CI (.github/workflows/ci.yml)')
   const pic = shipPicture({ repos: [{ name: 'o/dojo', approvals: [{ number: 609, title: 'Alerts', level: 'held', held: false, reasons }] }] })
   assert.match(pic.repos[0].prs[0].held, /^Touches sign-in/)
+})
+
+test('the officer sees every open pull request: branches, where it merges, stories and who made it', () => {
+  const pipeline = { number: 609, title: 'Alerts', branch: 'story/608-alerts', into: 'main', pipeline: true, author: 'me' }
+  const bot = { number: 610, title: 'Bump semver', branch: 'dependabot/npm/semver', into: 'main', pipeline: false, author: 'app/dependabot' }
+  const mine = { number: 612, title: 'Fix typo', branch: 'typo', into: 'dev', pipeline: false, author: 'me' }
+  const approvals = [{ ...pipeline, level: 'normal', stories: [{ number: 608 }] }]
+  const pic = shipPicture({ repos: [{ name: 'o/dojo', prs: [pipeline, bot, mine], approvals }] })
+  assert.deepEqual(pic.repos[0].prs, [
+    { number: 609, title: 'Alerts', from: 'pipeline', branch: 'story/608-alerts', checks: 'unknown', into: 'main', stories: [608], risk: 'normal', held: '' },
+    { number: 610, title: 'Bump semver', from: 'dependabot', branch: 'dependabot/npm/semver', checks: 'unknown', into: 'main' },
+    { number: 612, title: 'Fix typo', from: 'me', branch: 'typo', checks: 'unknown', into: 'dev' }
+  ])
 })
 
 test("the ship's own words, heard back, are not a command", async () => {
@@ -187,4 +209,43 @@ test('a name alone is a place to go', () => {
   assert.deepEqual(quickMatch('big screen', repos), { id: 'open', args: { screen: 'screen' } })
   assert.equal(quickMatch('the weather', repos), null)
   assert.equal(quickMatch('yes already', repos), null)
+})
+
+test('a Dependabot update aimed at production is brought to dev, read back first', async () => {
+  assert.deepEqual(quickMatch('bring dojo 610 to dev', repos), { id: 'dependabot-bring', args: { repo: 'jmoore6364/dojo', numbers: [610], to: 'dev' } })
+  const r = recorder()
+  const asked = await hear('bring dojo 610 to dev', { ship, dispatch: r.dispatch, ask: noAgent })
+  assert.match(asked.text, /Bring dojo #610, "Bump semver", to dev\? A pull request into dev is opened, and the original is closed/)
+  assert.equal(r.calls.length, 0)
+  const done = await hear('confirm', { ship, dispatch: r.dispatch, ask: noAgent })
+  assert.deepEqual(r.calls, [['/api/dependabot', { repo: 'jmoore6364/dojo', action: 'bring', numbers: [610] }]])
+  assert.match(done.text, /Bringing dojo #610 to dev/)
+})
+
+test('bringing fails with a sentence for the wrong branch, a pull request already on dev, or one not from Dependabot', async () => {
+  const r = recorder()
+  assert.match((await hear('bring dojo 610 to staging', { ship, dispatch: r.dispatch, ask: noAgent })).text, /dojo brings updates to dev, not staging/)
+  assert.match((await hear('bring dojo 611 to dev', { ship, dispatch: r.dispatch, ask: noAgent })).text, /#611 is already aimed at dev/)
+  assert.match((await hear('bring dojo 809 to dev', { ship, dispatch: r.dispatch, ask: noAgent })).text, /no open Dependabot pull request #809/)
+  assert.match((await hear('bring peach 3 to dev', { ship, dispatch: r.dispatch, ask: noAgent })).text, /peach has no development branch/)
+  assert.equal(r.calls.length, 0)
+})
+
+test("a Dependabot update aimed at dev merges like the panel's button; one aimed at production is brought instead", async () => {
+  const r = recorder()
+  assert.match((await hear('merge dojo 610', { ship, dispatch: r.dispatch, ask: noAgent })).text, /#610 is aimed at main, which only changes by promoting dev. Say "bring dojo 610 to dev" instead/)
+  assert.equal(r.calls.length, 0)
+  const asked = await hear('merge dojo 611', { ship, dispatch: r.dispatch, ask: noAgent })
+  assert.match(asked.text, /Merge dojo #611, "Bump actions" from Dependabot into dev\? Its checks pass. Merging cannot be undone/)
+  const waiting = { calls: [], dispatch: async (route, body) => (waiting.calls.push([route, body]), { how: 'waiting' }) }
+  const done = await hear('confirm', { ship, dispatch: waiting.dispatch, ask: noAgent })
+  assert.deepEqual(waiting.calls, [['/api/merge', { repo: 'jmoore6364/dojo', number: 611 }]])
+  assert.match(done.text, /will merge once GitHub's requirements are met/)
+})
+
+test("a pull request's checks come through in a word", () => {
+  assert.equal(checksOf([]), 'none')
+  assert.equal(checksOf([{ conclusion: 'SUCCESS' }, { state: 'SUCCESS' }]), 'passing')
+  assert.equal(checksOf([{ conclusion: 'SUCCESS' }, { status: 'IN_PROGRESS', conclusion: '' }]), 'running')
+  assert.equal(checksOf([{ status: 'COMPLETED', conclusion: 'FAILURE' }, { status: 'QUEUED' }]), 'failing')
 })
