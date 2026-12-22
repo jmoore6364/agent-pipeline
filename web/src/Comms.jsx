@@ -289,7 +289,7 @@ function VoiceBar({ voice, crew, fail, go, replyAt, waiting = false, big = false
     async (pcm, how) => {
       // Whether it was inside the window is judged by when you started speaking: the clip
       // arrives only after you stop and a moment of quiet follows.
-      const began = Date.now() - (pcm.length / 16000) * 1000
+      const began = Date.now() - (pcm.byteLength / 2 / 16000) * 1000 // 16-bit samples, 16 kHz
       const mode = how === 'ptt' ? 'ptt' : began < awakeUntil.current ? 'awake' : 'wake'
       setCaption({ text: 'Hearing…', kind: 'working' })
       try {
