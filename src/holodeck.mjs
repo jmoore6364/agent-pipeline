@@ -731,6 +731,8 @@ async function wrapUp(hooks = {}) {
   changed()
   const chair = getAgent('crew-lead')
   const members = panel()
+  // Stories an earlier wrap-up of this session already put on the Proposals: not to be added twice.
+  const filed = [...new Set([...(S.filed || []), ...(S.wrap?.stories || [])])]
   try {
     const out = await runModel({
       who: 'The chair',
@@ -744,11 +746,14 @@ Boards drawn: ${S.boards.map((b) => `"${b.title}" (${b.versions.length} version$
 
 The whole conversation:\n\n${transcript(200)}
 
-Write only what was actually said and agreed. Stories are for what the captain agreed to build; each with a short title, why, and acceptance criteria someone could check.`
+Write only what was actually said and agreed. Stories are for what the captain agreed to build; each with a short title, why, and acceptance criteria someone could check.${filed.length ? `
+
+This session was wrapped up before, and these stories are already on the Proposals: ${filed.map((t) => `"${t}"`).join('; ')}. Do not list them again, even reworded; list only stories agreed since that are not among them.` : ''}`
     })
     if (!S || S.id !== id) return
     const file = writeNote(out)
-    const added = out.stories?.length ? addProposals(S.repo, out.stories.map((x) => ({ title: x.title, why: `${x.why} (From the Holodeck session "${S.topic}".)`, criteria: x.criteria })), 'holodeck') : []
+    const added = out.stories?.length ? addProposals(S.repo, out.stories.map((x) => ({ title: x.title, why: `${x.why} (From the Holodeck session "${S.topic}".)`, criteria: x.criteria })), 'holodeck', filed) : []
+    S.filed = [...filed, ...added.map((p) => p.title)]
     for (const h of out.for_heads || []) {
       if (!(h.head in HEADS) || !String(h.says || '').trim()) continue
       try {

@@ -20,6 +20,7 @@ const { _useModel, boardAction, cleanMember, endSession, findPast, hearHolo, hol
 const calls = []
 let pickShip = false
 let pickWho = ['designer']
+let wrapStories = [{ title: 'Queue signup alerts', why: 'So a slow provider does not block signups.', criteria: ['A signup returns before the alert is sent.'] }]
 _useModel(async ({ who, schema, prompt }) => {
   calls.push({ who, kind: Object.keys(schema.properties).join(','), prompt })
   if (schema.properties.ship) return { speakers: pickWho, ship: pickShip }
@@ -29,7 +30,7 @@ _useModel(async ({ who, schema, prompt }) => {
     summary: 'We designed the alerts.',
     decisions: ['Alerts go through a queue.'],
     open_questions: ['Which email provider?'],
-    stories: [{ title: 'Queue signup alerts', why: 'So a slow provider does not block signups.', criteria: ['A signup returns before the alert is sent.'] }],
+    stories: wrapStories,
     for_heads: [{ head: 'setup-doctor', says: 'A new alerts queue is planned.' }]
   }
 })
@@ -155,6 +156,18 @@ test('wrapping up writes the note, adds the stories as proposals, and tells the 
   assert.deepEqual(proposals('me/dojo').map((p) => [p.title, p.source]), [['Queue signup alerts', 'holodeck']])
   assert.ok(board().some((n) => n.from === 'setup-doctor' && /alerts queue/.test(n.says)))
   assert.match(s.messages.at(-1).text, /1 story is waiting/)
+
+  // Wrapping up again: the chair is told what is already filed, and a reworded copy is not added twice.
+  calls.length = 0
+  wrapStories = [
+    { title: 'Send signup alerts through a queue', why: 'Signups should not wait on email.', criteria: ['Signup returns first.'] },
+    { title: 'Retry failed alert emails', why: 'A provider outage should not lose alerts.', criteria: ['A failed email is retried.'] }
+  ]
+  await hearHolo('ok wrap it up again')
+  const again = await settled()
+  assert.match(calls.find((c) => c.who === 'The chair').prompt, /already on the Proposals: "Queue signup alerts"/)
+  assert.deepEqual(proposals('me/dojo').map((p) => p.title), ['Queue signup alerts', 'Retry failed alert emails'])
+  assert.deepEqual(again.wrap.stories, ['Retry failed alert emails'])
 })
 
 test('ending a session keeps it among the past ones', async () => {
