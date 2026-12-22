@@ -99,7 +99,7 @@ async function loadIssues(repo, entry) {
       ghAsync(repo.path, ['issue', 'list', '--state', 'open', '--limit', '200', '--json', 'number,title,labels,author,body,url']),
       // Sub-issue links are extra: without them a feature can still list its sub-stories as a task list.
       ghAsync(repo.path, subIssueCountsArgs(repo.name)).then(subIssueCounts, () => new Map()),
-      ghAsync(repo.path, ['pr', 'list', '--state', 'open', '--limit', '100', '--json', 'number,title,url,headRefName,headRefOid,baseRefName,isDraft,isCrossRepository,author,labels,body,statusCheckRollup'])
+      ghAsync(repo.path, ['pr', 'list', '--state', 'open', '--limit', '100', '--json', 'number,title,url,headRefName,headRefOid,baseRefName,isDraft,isCrossRepository,author,labels,body'])
     ])
     // The repo's risk policy, for sorting pull requests the runner did not sort itself.
     entry.cfg = await loadRepoConfig(repo.path).catch(() => entry.cfg)
@@ -119,7 +119,6 @@ async function loadIssues(repo, entry) {
         author: pr.author?.login || '',
         head: pr.headRefOid,
         held: (pr.labels || []).some((l) => l.name === HELD_LABEL),
-        checks: checksOf(pr.statusCheckRollup),
         closes: [...new Set([...String(pr.body || '').matchAll(/\bcloses #(\d+)/gi)].map((m) => Number(m[1])))]
       }))
       .sort((a, b) => b.pipeline - a.pipeline || a.number - b.number)
@@ -1464,14 +1463,41 @@ async function command(text, { spoken = false } = {}) {
     return out
   }
   const officer = getAgent('crew-lead')?.name || 'First officer'
+  const ship = shipPicture(state())
+  await withChecks(ship)
   const out = await hear(text, {
-    ship: shipPicture(state()),
+    ship,
     dispatch,
     officer,
     ask: (said, earlier, ship) => askOfficer(said, earlier, ship, { officer, spoken }).finally(() => pushState())
   })
   pushState()
   return out
+}
+
+// repo name -> { at, checks: Map(number -> passing | failing | running | none) }.
+// Checks cost GitHub far more than the rest of a pull request, so they are read
+// only when comms is spoken to, and at most once a minute for each system.
+const checksCache = new Map()
+
+async function withChecks(ship) {
+  await Promise.all(
+    ship.repos.filter((r) => r.prs.length).map(async (r) => {
+      let entry = checksCache.get(r.name)
+      if (!entry || Date.now() - entry.at > 60_000) {
+        const repo = repos().find((x) => x.name === r.name)
+        if (!repo) return
+        try {
+          const list = JSON.parse(await ghAsync(repo.path, ['pr', 'list', '--state', 'open', '--limit', '30', '--json', 'number,statusCheckRollup']))
+          entry = { at: Date.now(), checks: new Map(list.map((pr) => [pr.number, checksOf(pr.statusCheckRollup)])) }
+          checksCache.set(r.name, entry)
+        } catch {
+          return
+        }
+      }
+      for (const pr of r.prs) pr.checks = entry.checks.get(pr.number) || 'unknown'
+    })
+  )
 }
 
 async function handle(method, url, body) {
