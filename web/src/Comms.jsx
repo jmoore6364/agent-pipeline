@@ -51,6 +51,8 @@ export default function Comms({ comms, crew, voice, holodeck, fail, go, big = fa
     for (const [i, m] of panelSaid.entries()) {
       if (heardPanel.current.has(keys[i])) continue
       heardPanel.current.add(keys[i])
+      // A resumed session brings back its whole conversation: only what was just said is spoken.
+      if (Date.now() - Date.parse(m.at) > 60000) continue
       say(m.text, m.from === 'chair' ? 'crew-lead' : m.from)
     }
   }, [holodeck]) // eslint-disable-line react-hooks/exhaustive-deps
