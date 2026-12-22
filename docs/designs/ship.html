@@ -4,7 +4,7 @@
 <link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Chakra+Petch:wght@400;500;600;700&family=JetBrains+Mono:wght@400;700&display=swap" rel="stylesheet">
 <link rel="stylesheet" href="../assets/site.css"></head><body><header class="top"><a class="brand" href="../"><i></i>agent-pipeline</a><nav>
-<a href="../tour/bridge.html">Bridge</a><a href="../tour/deck.html">Deck</a><a href="../tour/comms.html">Comms and voice</a><a href="../tour/batch.html">How a batch runs</a><a href="../tour/approvals.html">Approvals and risk</a><a href="../tour/skills.html">Skill builder</a><a href="../tour/proposals.html">Proposals and the crew</a><a href="../tour/replays.html">Replays</a>
+<a href="../tour/bridge.html">Bridge</a><a href="../tour/deck.html">Deck</a><a href="../tour/comms.html">Comms and voice</a><a href="../tour/batch.html">How a batch runs</a><a href="../tour/approvals.html">Approvals and risk</a><a href="../tour/skills.html">Skill builder</a><a href="../tour/proposals.html">Proposals and the crew</a><a href="../tour/replays.html">Replays</a><a href="../tour/holodeck.html">Holodeck</a>
 <a href="../designs/" class="on">Design notes</a></nav><a class="gh" href="https://github.com/jmoore6364/agent-pipeline">GitHub &rarr;</a></header><main>
 <p class="kicker">Design note</p><h1>The ship: one Bridge, a crew at stations, run by voice</h1>
 <p class="lede">Agent Command grew a screen per repo; with many repos it needed <b>one place that shows the whole fleet, and a way to run it from across the room</b> on a projector, by talking to it. This note records the choices and the options weighed.</p>
@@ -49,6 +49,14 @@
 <ul class="points">
 <li><b>Built for a 100-inch picture across a room:</b> sized in viewport units, no sidebar, comms as large captions, and read-backs you answer by voice.</li>
 <li><b>No mouse.</b> F fills the display, and a presenter clicker's black-screen key is push-to-talk.</li></ul>
+
+<h2>The Holodeck</h2>
+<ul class="points">
+<li><b>The same room, for design.</b> A board in the middle and a panel either side, so a design is worked out by talking, not by typing into one chat. Specialists over one generalist, because a room with an architect, a systems engineer, a senior engineer, a designer and a product lead disagrees in useful ways.</li>
+<li><b>Under the crew, not beside it.</b> Each specialist reports to a department head, starts from that head's notes and tells them the outcome, so a design session feeds the crew that keeps the system running.</li>
+<li><b>Drawings as HTML and SVG, not a diagram language.</b> The model draws what the conversation needs (a system, a data model, a flow, a screen) with nothing to install, shown in a sealed frame. A text format such as Mermaid can come later.</li>
+<li><b>Names, because it is spoken.</b> "Iris, …" is quicker to say and to hear than "Architect, …", and names that sound unlike each other are easier for speech recognition.</li>
+<li><b>Nothing reaches GitHub on its own.</b> A wrap-up writes a note and adds stories to Proposals; they are filed only when you approve them.</li></ul>
 
 <h2>Next</h2>
 <ul class="points">

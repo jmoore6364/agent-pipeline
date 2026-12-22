@@ -1,0 +1,50 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>The Holodeck · agent-pipeline</title>
+<link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Chakra+Petch:wght@400;500;600;700&family=JetBrains+Mono:wght@400;700&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="../assets/site.css"></head><body><header class="top"><a class="brand" href="../"><i></i>agent-pipeline</a><nav>
+<a href="../tour/bridge.html">Bridge</a><a href="../tour/deck.html">Deck</a><a href="../tour/comms.html">Comms and voice</a><a href="../tour/batch.html">How a batch runs</a><a href="../tour/approvals.html">Approvals and risk</a><a href="../tour/skills.html">Skill builder</a><a href="../tour/proposals.html">Proposals and the crew</a><a href="../tour/replays.html">Replays</a><a href="../tour/holodeck.html" class="on">Holodeck</a>
+<a href="../designs/">Design notes</a></nav><a class="gh" href="https://github.com/jmoore6364/agent-pipeline">GitHub &rarr;</a></header><main>
+<p class="kicker">Tour · 9</p><h1>The Holodeck</h1><p class="lede">A design session with <b>a panel of specialists</b>. Pick a system and a topic; they talk it through with you, out loud, and draw the design on a board in the middle.</p>
+<div class="mock"><div class="bar"><i></i><i></i><i></i><span>127.0.0.1:4317 · big screen</span></div><div class="app" style="grid-template-columns:1fr"><div class="screen"><div class="head"><div><div class="where">Holodeck · shop</div><div class="repo">The checkout flow</div></div><div class="r"><span class="pill">Past sessions</span><span class="pill">Panel</span><span class="pill amber">Wrap up</span></div></div>
+<div class="pnl"><svg viewBox="0 0 720 226" style="display:block;width:100%;height:auto" role="img" aria-label="The panel either side of a board showing the checkout system">
+<g font-family="Chakra Petch">
+<rect x="8" y="10" width="140" height="62" rx="8" fill="#111c30" stroke="var(--cyan)" stroke-width="2"/><circle cx="34" cy="41" r="14" fill="#c9d6ea"/><text x="56" y="36" fill="var(--text)" font-size="13" font-weight="700">Iris</text><text x="56" y="51" fill="var(--dim)" font-size="9" font-family="JetBrains Mono">ARCHITECT</text><text x="56" y="64" fill="var(--cyan)" font-size="9">speaking…</text>
+<rect x="8" y="82" width="140" height="62" rx="8" fill="#111c30" stroke="var(--line)"/><circle cx="34" cy="113" r="14" fill="#c9d6ea"/><text x="56" y="108" fill="var(--text)" font-size="13" font-weight="700">Max</text><text x="56" y="123" fill="var(--dim)" font-size="9" font-family="JetBrains Mono">SYSTEMS ENGINEER</text>
+<rect x="8" y="154" width="140" height="62" rx="8" fill="#111c30" stroke="var(--line)"/><circle cx="34" cy="185" r="14" fill="#c9d6ea"/><text x="56" y="180" fill="var(--text)" font-size="13" font-weight="700">Theo</text><text x="56" y="195" fill="var(--dim)" font-size="9" font-family="JetBrains Mono">SENIOR ENGINEER</text>
+<rect x="572" y="10" width="140" height="62" rx="8" fill="#111c30" stroke="var(--line)"/><circle cx="598" cy="41" r="14" fill="#c9d6ea"/><text x="620" y="36" fill="var(--text)" font-size="13" font-weight="700">Juno</text><text x="620" y="51" fill="var(--dim)" font-size="9" font-family="JetBrains Mono">DESIGNER</text>
+<rect x="572" y="82" width="140" height="62" rx="8" fill="#111c30" stroke="var(--amber)"/><circle cx="598" cy="113" r="14" fill="#c9d6ea"/><text x="620" y="108" fill="var(--text)" font-size="13" font-weight="700">Ruth</text><text x="620" y="123" fill="var(--dim)" font-size="9" font-family="JetBrains Mono">PRODUCT LEAD</text><text x="620" y="136" fill="var(--amber)" font-size="9">thinking…</text>
+<rect x="160" y="10" width="400" height="206" rx="8" fill="#0b1220" stroke="var(--edge)"/>
+<text x="176" y="30" fill="var(--text)" font-size="12" font-weight="700">Checkout · version 2 of 2</text>
+<rect x="176" y="60" width="70" height="34" rx="5" fill="none" stroke="var(--amber)"/><text x="211" y="81" fill="var(--text)" font-size="10" text-anchor="middle">Shopper</text>
+<rect x="276" y="60" width="80" height="34" rx="5" fill="none" stroke="var(--cyan)"/><text x="316" y="81" fill="var(--text)" font-size="10" text-anchor="middle">Web app</text>
+<rect x="386" y="60" width="80" height="34" rx="5" fill="none" stroke="var(--cyan)"/><text x="426" y="81" fill="var(--text)" font-size="10" text-anchor="middle">Orders API</text>
+<rect x="386" y="130" width="80" height="34" rx="5" fill="none" stroke="var(--mint)"/><text x="426" y="151" fill="var(--text)" font-size="10" text-anchor="middle">Orders DB</text>
+<rect x="276" y="130" width="80" height="34" rx="5" fill="none" stroke="var(--violet)"/><text x="316" y="151" fill="var(--text)" font-size="10" text-anchor="middle">Receipt queue</text>
+<rect x="486" y="60" width="64" height="34" rx="5" fill="none" stroke="var(--amber)"/><text x="518" y="81" fill="var(--text)" font-size="10" text-anchor="middle">Payments</text>
+<path d="M246 77H276M356 77H386M466 77H486M426 94V130M386 147H356" stroke="#5b7299" stroke-width="1.5" fill="none"/>
+<text x="360" y="200" fill="var(--dim)" font-size="9" text-anchor="middle" font-family="JetBrains Mono">‹  1 · 2  ›     System overview · Checkout · Order data</text>
+</g></svg></div>
+<div class="pnl"><div class="row"><span class="pill">You</span><span class="grow dim">Iris, what happens if payments is slow?</span></div>
+<div class="row"><span class="pill">Iris</span><span class="grow dim">The order waits on it today. I'd take the payment first and send the receipt from a queue, so a slow mail server never holds checkout. Want me to draw that?</span></div>
+<div class="row"><span class="pill">You</span><span class="grow dim">Yes, put it up.</span></div></div>
+</div></div></div><p class="caption">A session on a made-up shop: the architect speaking, the product lead next, and the board on its second version.</p>
+<h2>A working session, by voice</h2><ul class="points">
+<li><b>Start it from anywhere:</b> "Computer, Holodeck session on shop about the checkout flow", or pick a system and a topic on the Holodeck screen. The architect and product lead open, and the first board goes up.</li>
+<li><b>Five specialists, by name.</b> Iris the architect, Max the systems engineer, Theo the senior engineer, Juno the designer and Ruth the product lead. Call one by name or role ("Juno, what does the shopper see?"); otherwise a quick step picks the one to three with something to add.</li>
+<li><b>They read the real code,</b> read-only, so what they say is about what is there. The product lead works from the conversation.</li>
+<li><b>The conversation stays open</b> while they talk: you need "Computer" only to start, and anything you say mid-answer is taken up next.</li></ul>
+<h2>The board</h2><ul class="points">
+<li><b>Drawn when something is settled:</b> system diagrams, data models, flows, sequences, screens. A new drawing waits for your yes ("yes", or <b>Put it up</b>).</li>
+<li><b>Every version is kept.</b> "Go back", the arrows, or "show the data model" to switch boards.</li>
+<li><b>Plain HTML and SVG,</b> shown in a sealed frame that runs no scripts and loads nothing.</li></ul>
+<h2>The panel works under the crew</h2><ul class="points">
+<li><b>Each specialist has a department head:</b> architect and systems engineer under Systems, senior engineer under Engineering, designer under Science, product lead under Operations. They start from what their head has noted, and the head is told what was decided.</li>
+<li><b>Make the panel your own</b> under <b>Panel</b>: names, roles, heads, models, whether they read the code; add or remove specialists. Their voices are set on the Crew screen.</li></ul>
+<h2>Wrapping up, and coming back</h2><ul class="points">
+<li><b>"Wrap up"</b> has the first officer write a design note: decisions, open questions, the boards, the stories agreed and the transcript. The stories go to <a href="proposals.html">Proposals</a>, and reach GitHub only when you approve them.</li>
+<li><b>Past sessions</b> are kept. <b>Open</b> one to read it back, boards and all, with nothing spoken or run; <b>Resume</b> to carry on another day. By voice: "open the last Holodeck session on shop", "resume the checkout session", "close it".</li></ul>
+<p class="note">Screens on this site are drawn for illustration, with made-up repos and stories. The <a href="https://github.com/jmoore6364/agent-pipeline#the-holodeck">README</a> is the full reference.</p>
+<div class="next"><span><a href="replays.html">&larr; Replays</a></span><span><a href="../designs/">Design notes &rarr;</a></span></div>
+</main></body></html>
