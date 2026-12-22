@@ -27,6 +27,7 @@
 <li><b>Commands use the same routes as the buttons,</b> with your authority. Questions for a crew member ("ask Science what to do next") are passed to them.</li></ul>
 <h2>Talking to it</h2><ul class="points">
 <li><b>Listen</b> acts on what starts with "Computer" or "Captain to bridge". Say just the wake words, hear a short tone, then say the rest. <b>Hold to talk</b> (or hold the <code>`</code> key) acts on anything said while it is held.</li>
+<li><b>Keep talking.</b> After the ship answers, it listens for 10 seconds without the wake word, so a follow-up ("and the api?") just works. Each follow-up starts the 10 seconds again; Escape ends the conversation.</li>
 <li><b>Hearing stays on your computer:</b> a local Whisper model turns speech into text, in well under a second on an NVIDIA graphics card.</li>
 <li><b>Matched by how it sounds.</b> "Captain tabridge" still wakes the ship, and a system or crew member's name is found even when Whisper spells it oddly. The first officer knows it is reading speech, so it reads past a misheard word, or asks which you meant.</li>
 <li><b>It does not hear itself.</b> The mic is closed while the ship speaks, a line that repeats what the ship just said is ignored, and with the page in several tabs one listens and one speaks.</li></ul>
