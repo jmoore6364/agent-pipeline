@@ -27,6 +27,182 @@ function faces(panel, crew) {
   return out
 }
 
+// ---------------------------------------------------------------- the room in 3D
+
+let roomModule = null // three.js and the room: loaded the first time they are wanted, never for the flat screen alone
+const loadRoom = () => (roomModule ||= import('../vr/room.js'))
+
+/**
+ * The session as a room: a 3D preview over the flat screen, or in a VR headset. Either
+ * is only a view: the session, the flat screen and comms carry on as they are, and
+ * leaving puts you back on the flat screen where you were.
+ */
+function useSpace({ s, members, face, names, speaker, chairAgent, fail }) {
+  const [mode, setMode] = useState('flat') // flat | preview | vr
+  const [xrOk, setXrOk] = useState(false)
+  const [mod, setMod] = useState(null)
+  const [prompt, setPrompt] = useState(false) // "Computer, enter VR": the browser still needs a press
+  const host = useRef(null)
+  const facesEl = useRef(null)
+  const room = useRef(null)
+
+  useEffect(() => {
+    navigator.xr
+      ?.isSessionSupported?.('immersive-vr')
+      .then((ok) => {
+        setXrOk(ok)
+        if (ok) loadRoom().then(setMod) // ready before the press, which must open the headset at once
+      })
+      .catch(() => {})
+  }, [])
+
+  const view = () => {
+    const svg = (id) => {
+      const el = facesEl.current?.querySelector(`[data-face="${id}"] svg`)
+      return el ? new XMLSerializer().serializeToString(el) : ''
+    }
+    return {
+      s,
+      members: members.map((m) => ({ id: m.id, name: m.call || m.name, role: m.call ? `${m.name} · ${m.station}` : m.station, face: svg(m.id) })),
+      chair: { name: names.chair, face: svg('crew-lead') },
+      speaker,
+      names
+    }
+  }
+
+  const ensure = (module = mod) => {
+    if (room.current) return room.current
+    if (!module || !host.current) return null
+    room.current = module.createRoom(host.current, {
+      act: (body) => post('holodeck/board', body).catch(fail),
+      talk: (down) => dispatchEvent(new CustomEvent('ship-talk', { detail: down })),
+      left: () => setMode('flat')
+    })
+    room.current.update(view())
+    return room.current
+  }
+
+  // Each change of the session reaches the room; it repaints only what changed.
+  useEffect(() => {
+    room.current?.update(view())
+  })
+
+  // Back to the flat screen: the room is put away, and made again next time.
+  useEffect(() => {
+    if (mode === 'flat' && room.current && !room.current.presenting) {
+      room.current.dispose()
+      room.current = null
+    }
+  }, [mode])
+  useEffect(() => () => room.current?.dispose(), [])
+
+  const enter = () => {
+    setPrompt(false)
+    if (!xrOk) return fail(new Error('No VR headset found. Start SteamVR with the headset on, then reload this page.'))
+    const r = ensure()
+    if (!r) return fail(new Error('The room is still loading: press again in a moment.'))
+    r.enterVR()
+      .then(() => setMode('vr'))
+      .catch((error) => fail(new Error(`VR did not start: ${error.message}`)))
+  }
+  const leave = () => {
+    setPrompt(false)
+    room.current?.exitVR()
+    setMode('flat')
+  }
+  const preview = async () => {
+    try {
+      const module = mod || (await loadRoom())
+      setMod(module)
+      setMode('preview')
+      requestAnimationFrame(() => ensure(module)?.sound())
+    } catch (error) {
+      fail(new Error(`The 3D view did not load: ${error.message}`))
+    }
+  }
+
+  // "Computer, enter VR" and "Computer, leave VR", passed on by comms.
+  useEffect(() => {
+    const on = (e) => {
+      window.holoVr = null
+      if (e.detail === 'leave') leave()
+      else setPrompt(true)
+    }
+    addEventListener('holo-vr', on)
+    if (window.holoVr && Date.now() - window.holoVr.at < 5000) on({ detail: window.holoVr.want })
+    return () => removeEventListener('holo-vr', on)
+  }, []) // eslint-disable-line react-hooks/exhaustive-deps
+
+  const buttons = (
+    <>
+      <Button onClick={mode === 'preview' ? () => setMode('flat') : preview}>{mode === 'preview' ? 'Flat view' : '3D view'}</Button>
+      {xrOk &&
+        (mode === 'vr' ? (
+          <Button tone="coral" onClick={leave}>
+            Leave VR
+          </Button>
+        ) : (
+          <Button tone="cyan" onClick={enter} className={prompt ? 'animate-pulse' : ''}>
+            Enter VR
+          </Button>
+        ))}
+    </>
+  )
+  const stage = (
+    <>
+      <div
+        ref={host}
+        aria-label={mode === 'preview' ? 'The room in 3D: drag to look around, click a button or a board to use it' : undefined}
+        aria-hidden={mode !== 'preview'}
+        className={mode === 'preview' ? 'absolute inset-0 z-10 overflow-hidden rounded-[1vw] border border-line' : 'pointer-events-none fixed top-0 left-0 size-px opacity-0'}
+      />
+      {prompt && (
+        <div className="absolute inset-0 z-20 grid place-items-center bg-[#070D18]/80">
+          <div className="flex flex-col items-center gap-[1vw] rounded-[1vw] border border-cyan bg-panel px-[3vw] py-[2vw] text-center">
+            <span className="text-[1.6vw] font-bold">{xrOk ? 'Press Enter VR to go in' : 'No VR headset found'}</span>
+            <span className="max-w-[36vw] text-[1vw] text-dim">
+              {xrOk
+                ? "The browser opens the headset only on a press: click it here, or from the headset through SteamVR's desktop view."
+                : 'Start SteamVR with the headset on, then reload this page. Meanwhile, 3D view shows the room here.'}
+            </span>
+            <div className="flex gap-[0.8vw]">
+              {xrOk ? (
+                <Button tone="cyan" onClick={enter}>
+                  Enter VR
+                </Button>
+              ) : (
+                <Button
+                  tone="cyan"
+                  onClick={() => {
+                    setPrompt(false)
+                    preview()
+                  }}
+                >
+                  3D view
+                </Button>
+              )}
+              <Button tone="ghost" onClick={() => setPrompt(false)}>
+                Not now
+              </Button>
+            </div>
+          </div>
+        </div>
+      )}
+      <div hidden ref={facesEl}>
+        {members.map((m) => (
+          <div key={m.id} data-face={m.id}>
+            <Portrait agent={face[m.id]} size={256} />
+          </div>
+        ))}
+        <div data-face="crew-lead">
+          <Portrait agent={chairAgent} size={256} />
+        </div>
+      </div>
+    </>
+  )
+  return { mode, buttons, stage }
+}
+
 /** Who is talking now, as the page plays it. */
 function useSpeaker() {
   const [who, setWho] = useState(null)
@@ -335,6 +511,8 @@ function Room({ state, h, fail, editing, setEditing }) {
   const half = Math.ceil(members.length / 2)
   const names = { you: 'You', chair: state.crew?.agents?.find((a) => a.id === 'crew-lead')?.name || 'Chair', ...Object.fromEntries(h.panel.map((m) => [m.id, m.call || m.name])) }
   const [text, setText] = useState('')
+  const chairAgent = state.crew?.agents?.find((a) => a.id === 'crew-lead') || { id: 'crew-lead' }
+  const space = useSpace({ s, members, face, names, speaker, chairAgent, fail })
   const send = async (e) => {
     e.preventDefault()
     const said = text.trim()
@@ -377,6 +555,8 @@ function Room({ state, h, fail, editing, setEditing }) {
           <h2 className="m-0 truncate text-[2.1vw] leading-tight font-bold">{s.topic}</h2>
         </div>
         {s.busy?.who === 'chair' && <span className="animate-pulse text-[1vw] text-amber">The chair is writing the note…</span>}
+        {space.mode === 'vr' && <span className="animate-pulse text-[1vw] text-cyan">In VR</span>}
+        {space.buttons}
         <Button onClick={() => setEditing('past')}>Past sessions</Button>
         <Button onClick={() => setEditing(true)}>Panel</Button>
         <Button tone="amber" disabled={Boolean(s.busy)} onClick={() => post('holodeck/say', { text: 'Wrap up' }).catch(fail)}>
@@ -387,7 +567,8 @@ function Room({ state, h, fail, editing, setEditing }) {
         </ConfirmButton>
       </header>
 
-      <div className="flex min-h-0 flex-1 gap-[1.2vw]">
+      <div className="relative flex min-h-0 flex-1 gap-[1.2vw]">
+        {space.stage}
         {side(members.slice(0, half))}
         <section aria-label="The board" className="flex min-w-0 flex-1 flex-col gap-[0.8vw]">
           <Board s={s} fail={fail} />

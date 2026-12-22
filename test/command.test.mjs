@@ -254,6 +254,10 @@ test('Holodeck sessions are started, opened and resumed by plain words', () => {
   const repos = [{ name: 'me/dojo' }, { name: 'me/coin-op' }]
   assert.deepEqual(quickMatch('Holodeck session on dojo about signup alerts.', repos), { id: 'holodeck-start', args: { repo: 'me/dojo', topic: 'signup alerts' } })
   assert.deepEqual(quickMatch('open the holodeck', repos), { id: 'open', args: { screen: 'holodeck' } })
+  assert.deepEqual(quickMatch('Enter VR.', repos), { id: 'holodeck-vr', args: {} })
+  assert.deepEqual(quickMatch('go into virtual reality', repos), { id: 'holodeck-vr', args: {} })
+  assert.deepEqual(quickMatch('Leave V.R.', repos), { id: 'holodeck-vr', args: { leave: true } })
+  assert.deepEqual(quickMatch('back to the flat screen', repos), { id: 'holodeck-vr', args: { leave: true } })
   assert.deepEqual(quickMatch('Open the last holodeck session on coin-op', repos), { id: 'holodeck-open', args: { repo: 'me/coin-op' } })
   assert.deepEqual(quickMatch('Resume the launcher session', repos), { id: 'holodeck-resume', args: { topic: 'launcher' } })
   assert.deepEqual(quickMatch('pick up the holodeck session on coin op', repos), { id: 'holodeck-resume', args: { repo: 'me/coin-op' } })

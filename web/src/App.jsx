@@ -424,6 +424,11 @@ export default function App() {
   const go = useCallback((to) => {
     if (to.repo) setRepoName(to.repo)
     location.hash = to.screen
+    // Going into or out of VR: kept a moment for the Holodeck, which may only now be opening.
+    if (to.vr) {
+      window.holoVr = { want: to.vr, at: Date.now() }
+      setTimeout(() => dispatchEvent(new CustomEvent('holo-vr', { detail: to.vr })), 0)
+    }
   }, [])
 
   return (
