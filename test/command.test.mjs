@@ -120,9 +120,17 @@ test('hold reasons reach the first officer as words', () => {
   assert.match(pic.repos[0].prs[0].held, /^Touches sign-in/)
 })
 
-test('the officer knows which branch a pull request is on, where it merges, and its stories', () => {
-  const pic = shipPicture({ repos: [{ name: 'o/dojo', approvals: [{ number: 609, title: 'Alerts', level: 'normal', branch: 'agent/batch-12', into: 'dev', stories: [{ number: 601 }, { number: 602 }] }] }] })
-  assert.deepEqual(pic.repos[0].prs[0], { number: 609, title: 'Alerts', branch: 'agent/batch-12', into: 'dev', stories: [601, 602], risk: 'normal', held: '' })
+test('the officer sees every open pull request: branches, where it merges, stories and who made it', () => {
+  const pipeline = { number: 609, title: 'Alerts', branch: 'story/608-alerts', into: 'main', pipeline: true, author: 'me' }
+  const bot = { number: 610, title: 'Bump semver', branch: 'dependabot/npm/semver', into: 'main', pipeline: false, author: 'app/dependabot' }
+  const mine = { number: 612, title: 'Fix typo', branch: 'typo', into: 'dev', pipeline: false, author: 'me' }
+  const approvals = [{ ...pipeline, level: 'normal', stories: [{ number: 608 }] }]
+  const pic = shipPicture({ repos: [{ name: 'o/dojo', prs: [pipeline, bot, mine], approvals }] })
+  assert.deepEqual(pic.repos[0].prs, [
+    { number: 609, title: 'Alerts', from: 'pipeline', branch: 'story/608-alerts', into: 'main', stories: [608], risk: 'normal', held: '' },
+    { number: 610, title: 'Bump semver', from: 'dependabot', branch: 'dependabot/npm/semver', into: 'main' },
+    { number: 612, title: 'Fix typo', from: 'me', branch: 'typo', into: 'dev' }
+  ])
 })
 
 test("the ship's own words, heard back, are not a command", async () => {
