@@ -852,6 +852,13 @@ async function releaseFor(repo) {
   return entry
 }
 
+/** The release settings a state is built with: read once in the background, so comms knows each repo's development branch before its panel is opened. */
+function loadRelease(repo) {
+  releaseConfigs.set(repo.name, { rs: null, loading: true })
+  releaseFor(repo).then(pushState, () => {})
+  return releaseConfigs.get(repo.name)
+}
+
 async function releaseRequired(repo) {
   const { rs, error } = await releaseFor(repo)
   if (!rs) throw new Error(error || `Release is not set up for this repo: add a release block to its ${CONFIG_NAME}.`)
@@ -896,7 +903,7 @@ function state() {
         baseFix: baseFix(repo.name),
         // The branch stories start from, and where that is set: config, limits, or '' for GitHub's default.
         base: baseSetting(repo.name, issuesFor(repo).cfg),
-        release: releaseState(repo.name, releaseConfigs.get(repo.name)),
+        release: releaseState(repo.name, releaseConfigs.get(repo.name) ?? loadRelease(repo)),
         log: existsSync(paths.log) ? tail(readFileSync(paths.log, 'utf8').slice(-40_000), 60) : '',
         issues,
         prs,
