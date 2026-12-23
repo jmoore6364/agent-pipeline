@@ -154,6 +154,13 @@ test("the ship's own words, heard back, are not a command", async () => {
   assert.equal(echoOf('confirm', said), false)
   assert.equal(echoOf('show peach', said), false)
   assert.equal(echoOf('what is still queued on dojo', said), false)
+  // Answering in the words just used is you, not an echo; so is anything started with a wake word.
+  const epic = [{ from: 'ship', at, text: "No, captain, we didn't make one. Since it's one MVP loop, an epic would tie them together, and I'd put the stories under it in build order. Do you want that?" }]
+  assert.equal(echoOf("Computer, let's build that epic.", epic), false)
+  assert.equal(echoOf("Let's build an epic.", epic), false)
+  assert.equal(echoOf("Why can't you create an epic?", [{ from: 'ship', at, text: "I can't create it from here, so the epic will come with the wrap-up." }]), false)
+  assert.equal(echoOf('an epic would tie them together', epic), true, 'a stretch of what was said, word for word, is an echo')
+  assert.equal(echoOf('epic would tie them together and', epic), true, 'with a word of Whisper noise around it too')
   // Only the last minute counts.
   assert.equal(echoOf('give me a moment', [{ ...said[0], at: new Date(Date.now() - 120_000).toISOString() }]), false)
 })
