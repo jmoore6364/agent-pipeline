@@ -104,7 +104,7 @@ const stateWords = (x) => (x.issue ? `ISSUE #${x.issue}${x.earlier ? ' · BEFORE
  * with its state, why, checklist size and boards. The flat screen shows them as cards of
  * its own; this is the same, painted.
  */
-export function storiesSvg(stories, { wrapped = false } = {}) {
+export function storiesSvg(stories, { wrapped = false, epic = null } = {}) {
   const items = (stories || []).slice(0, 6)
   const cols = items.length <= 2 ? items.length || 1 : 3
   const rows = Math.ceil(items.length / cols) || 1
@@ -132,6 +132,6 @@ export function storiesSvg(stories, { wrapped = false } = {}) {
     ].join('')
   })
   const more = (stories || []).length - items.length
-  const head = wrapped ? 'The stories, now GitHub issues (not queued)' : 'The stories, drafted: they become issues when you wrap up'
+  const head = epic ? lines(`Epic #${epic.issue}: ${epic.title}, in build order (not queued)`, 64, 1)[0] : wrapped ? 'The stories, now GitHub issues (not queued)' : 'The stories, drafted: they become issues when you wrap up'
   return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${W} ${H}" width="${W}" height="${H}"><style>text{font-family:Segoe UI,Arial,sans-serif}</style><rect width="${W}" height="${H}" fill="#0B1220"/><text x="${gap}" y="60" font-size="34" font-weight="700" fill="#E6EDF7">${esc(head)}</text>${more > 0 ? `<text x="${W - gap}" y="60" font-size="24" fill="#8FA3C2" text-anchor="end">and ${more} more on the screen</text>` : ''}${cards.join('')}${items.length ? '' : `<text x="${gap}" y="200" font-size="30" fill="#8FA3C2">No stories yet.</text>`}</svg>`
 }

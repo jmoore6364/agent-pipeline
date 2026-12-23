@@ -70,4 +70,6 @@ test('the stories paint as a drawing: escaped, in lines, six at most', () => {
   assert.match(svg, /and 1 more on the screen/)
   assert.ok(!svg.includes('Story 7'))
   assert.match(storiesSvg([]), /No stories yet/)
+  // With an epic, the board says which one, and that the stories are in build order.
+  assert.match(storiesSvg([story(1)], { wrapped: true, epic: { issue: 36, title: 'Shop MVP', stories: 2 } }), /Epic #36: Shop MVP, in build order \(not queued\)/)
 })

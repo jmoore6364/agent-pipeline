@@ -24,6 +24,12 @@ holo.useApprover(async (repo, id) => {
   issueNo += 1
   return updateProposal(repo, id, { status: 'approved', issue: issueNo, url: `https://github.com/me/dojo/issues/${issueNo}`, queued: false })
 })
+// A stand-in for making the epic on GitHub: it is #100, and every call is kept.
+const epics = []
+holo.useEpic(async (repo, epic) => {
+  epics.push({ repo, ...epic })
+  return { issue: 100, url: 'https://github.com/me/dojo/issues/100' }
+})
 const { _useModel, boardAction, cleanMember, endSession, findPast, hearHolo, holoState, panel, pastSessions, removeMember, resumeSession, saveMember, setRoom, startSession, viewPast } = holo
 
 // A stand-in for the models: it answers by the shape asked for, and keeps a log.
@@ -36,6 +42,7 @@ let wrapStories = [
   { title: 'Rebuild the alert sender around the queue', why: 'The queue changes how alerts are sent inside.', criteria: ['Alerts are sent only by the queue worker.'], decisions: ['Alerts go through a queue.'], boards: [], added: true }
 ]
 let attach = []
+let buildOrder = []
 _useModel(async ({ who, schema, prompt }) => {
   calls.push({ who, kind: Object.keys(schema.properties).join(','), prompt })
   if (schema.properties.ship) return { speakers: pickWho, ship: pickShip }
@@ -47,6 +54,8 @@ _useModel(async ({ who, schema, prompt }) => {
     decisions: ['Alerts go through a queue.'],
     open_questions: ['Which email provider?'],
     stories: wrapStories,
+    build_order: buildOrder,
+    epic_title: 'Signup alerts',
     attach,
     boards_text: [
       { title: 'System overview', text: 'Signup posts to the API, which puts an alert on the queue.' },
@@ -271,6 +280,10 @@ test('wrapping up writes the note, makes the stories issues (not queued), and te
     ['Queue signup alerts', 'issue', 1, false],
     ['Rebuild the alert sender around the queue', 'waiting', null, true]
   ])
+  // One story is an issue: no epic for that.
+  assert.equal(epics.length, 0)
+  assert.equal(holoState().session.epic, null)
+  assert.equal(s.stories.epic, null)
   assert.match(note, /_Added by the chair to cover a decision._/)
   assert.match(note, /alerts\(id, user_id, sent_at\)/)
 
@@ -296,6 +309,7 @@ test('wrapping up writes the note, makes the stories issues (not queued), and te
     { title: 'Retry failed alert emails', why: 'A provider outage should not lose alerts.', criteria: ['A failed email is retried.'], boards: ['Data model'] }
   ]
   attach = [{ title: 'Rebuild the alert sender around the queue', decisions: ['Alerts go through a queue.'], boards: ['Data model'] }]
+  buildOrder = ['Rebuild the alert sender around the queue', 'Queue signup alerts', 'Retry failed alert emails']
   holo.session().filed = []
   holo.session().wrap = null
   await hearHolo('ok wrap it up again')
@@ -310,12 +324,40 @@ test('wrapping up writes the note, makes the stories issues (not queued), and te
   assert.deepEqual(proposals('me/dojo')[1].design.boards.map((b) => b.title), ['Data model'])
   assert.match(again.messages.at(-2).text, /2 stories are now issues on dojo: #2, #3/)
   assert.match(again.messages.at(-2).text, /design went with the 1 story filed before/)
+  // In build order, as the chair gave it, whenever each became an issue.
   assert.deepEqual(again.stories.items.map((x) => [x.title, x.issue, x.earlier]), [
-    ['Retry failed alert emails', 2, false],
     ['Rebuild the alert sender around the queue', 3, false],
-    ['Queue signup alerts', 1, true]
+    ['Queue signup alerts', 1, true],
+    ['Retry failed alert emails', 2, false]
   ])
   assert.ok(proposals('me/dojo').every((p) => p.status === 'approved' && p.queued === false))
+
+  // Three stories are issues now, so they get an epic: a task list in build order, which the pipeline reads.
+  assert.equal(epics.length, 1)
+  assert.deepEqual([epics[0].repo, epics[0].number, epics[0].title, epics[0].issues], ['me/dojo', null, 'Signup alerts', [3, 1, 2]])
+  assert.match(epics[0].body, /## Stories, in build order\n\n- \[ \] #3\n- \[ \] #1\n- \[ \] #2/)
+  assert.match(epics[0].body, /- Alerts go through a queue\./)
+  assert.match(epics[0].body, /\(From the Holodeck session "signup alerts"\.\)/)
+  assert.match(again.messages.at(-2).text, /Epic #100, "Signup alerts", holds all 3 in build order: queue it to build them one after another/)
+  assert.deepEqual(again.epic, { issue: 100, url: 'https://github.com/me/dojo/issues/100', title: 'Signup alerts', stories: 3 })
+  assert.equal(again.stories.epic.issue, 100)
+
+  // The room knows what the wrap-up does and what the epic is, so nobody promises more.
+  calls.length = 0
+  await hearHolo('Is there an epic for this?')
+  await settled()
+  const talk = calls.find((c) => c.kind.startsWith('say')).prompt
+  assert.match(talk, /This session's epic is #100, "Signup alerts"\./)
+  assert.match(talk, /never promise what the wrap-up does not do/)
+
+  // Wrapping up once more adds the new story to the same epic, not a second one.
+  wrapStories = [{ title: 'Unsubscribe link in every email', why: 'People must be able to opt out.', criteria: ['Each email has a working unsubscribe link.'] }]
+  await hearHolo('wrap up')
+  const third = await settled()
+  buildOrder = []
+  assert.equal(epics.length, 2)
+  assert.deepEqual([epics[1].number, epics[1].title, epics[1].issues], [100, 'Signup alerts', [3, 1, 2, 4]])
+  assert.match(third.messages.at(-2).text, /Epic #100 now lists all 4, in build order\./)
 })
 
 test('ending a session keeps it among the past ones', async () => {

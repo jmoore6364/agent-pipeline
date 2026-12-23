@@ -353,7 +353,7 @@ export function createRoom(host, { act, talk, left, walked = () => {} }) {
     const stories = s.shown === 'stories' && s.stories
     const shown = stories ? null : s.boards.find((b) => b.id === s.shown) || s.boards.at(-1) || null
     shownBoard = shown
-    const html = stories ? storiesSvg(s.stories.items, { wrapped: s.stories.wrapped }) : shown?.html || ''
+    const html = stories ? storiesSvg(s.stories.items, { wrapped: s.stories.wrapped, epic: s.stories.epic }) : shown?.html || ''
     if (changed('board', [stories ? 'stories' : shown?.id, shown?.at, html.length, html.slice(0, 200)])) paint('board', paintBoard(html, { empty: s.drawing ? 'The first board is being drawn…' : 'Nothing on the board yet.' }), (t) => setMap(boardMesh, t))
     const tabList = [...s.boards.map((b) => ({ id: b.id, title: b.title })), ...(s.stories ? [{ id: 'stories', title: `Stories (${s.stories.items.length})` }] : [])]
     const on = stories ? 'stories' : shown?.id

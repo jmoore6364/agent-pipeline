@@ -248,6 +248,7 @@ export function holoState() {
       room: roomOf(s),
       chair: chairOf(s),
       stories: s.stories || null,
+      epic: s.epic || null,
       startedAt: s.startedAt,
       busy: s.busy,
       drawing: s.drawing,
@@ -539,6 +540,30 @@ export const useApprover = (fn) => {
   approver = fn || null
 }
 
+// The server's way of making or updating the session's epic: an issue over its stories,
+// listing them in build order. Called with (repo, { number, title, body, issues }), where
+// number is the epic made before (or null); answers { issue, url }.
+let epicMaker = null
+export const useEpic = (fn) => {
+  epicMaker = fn || null
+}
+
+/**
+ * The epic's text: the design in a few lines, then its stories as a task list in build
+ * order, which is how the pipeline reads a parent issue (queued, it builds them in turn).
+ */
+export function epicBody({ topic, summary, decisions = [], boards = [], issues = [] }) {
+  return [
+    String(summary || '').trim(),
+    `## Stories, in build order\n\n${issues.map((n) => `- [ ] #${n}`).join('\n')}`,
+    decisions.length ? `## Decisions\n\n${decisions.map((d) => `- ${d}`).join('\n')}` : '',
+    boards.length ? `Boards: ${boards.join(', ')}. Each story carries the ones it needs.` : '',
+    `Queue this epic to build its stories one after another, or queue a story on its own. ${tag(topic)}`
+  ]
+    .filter(Boolean)
+    .join('\n\n')
+}
+
 // ---------------------------------------------------------------- running a model
 
 /** Runs one specialist (or the chair, or the picker) and returns its structured answer. */
@@ -645,13 +670,13 @@ ${headBrief(m)}
 
 The others in the room: ${others.map(label).join(', ')}; call them by their names.${m.call ? ` The captain may call you ${m.call} or by your role.` : ''} ${m.reads ? `You may read the code (read-only), in ${repoPath(S.repo)}; do so when it helps you speak about what is really there, briefly.` : 'You do not read the code: speak from the conversation and your role.'}
 
-${chairOf(S) === m.id ? `You chair this session: keep it moving towards a design the captain can build, answer what is put to the room as a whole, and say where things stand when asked. When the captain says "show the stories" you draft them onto the board; when they say "wrap up" you write the design note and file the stories. ` : `${(() => { const c = chairMember(); return c ? `${c.call || c.name} chairs this session.` : '' })()} `}
+${chairOf(S) === m.id ? `You chair this session: keep it moving towards a design the captain can build, answer what is put to the room as a whole, and say where things stand when asked. When the captain says "show the stories" you draft them onto the board; when they say "wrap up" you write the design note and make the stories GitHub issues. ` : `${(() => { const c = chairMember(); return c ? `${c.call || c.name} chairs this session.` : '' })()} `}
 
 How to speak: this is spoken aloud in a room, so say one to four sentences, plain and conversational, no markdown or lists. Speak as yourself, to the captain and the others; add what only you would add, agree or disagree with what was said before you, and ask the captain a question when a decision is theirs. Do not repeat what others said.
 
 The board: when the conversation settles something worth seeing (a system diagram, a data model, a flow, a sequence, a screen), ask for it to be drawn with draw_board and draw_change. It is drawn after the turn and goes up only when the captain says yes. Do not ask for a drawing every turn. A design is not finished without its pictures: the architecture (the parts and how they connect), a data model (an ERD: tables, keys, relations) whenever the design stores data, and the deployment when servers or hosting come up. When the conversation reaches one that is missing, ask for it. The boards go with the stories, so the agents who build them see what you drew.
 
-Stories: when the captain says "wrap up", the chair writes the session's note and adds the stories agreed to the system's Proposals, for the captain to approve. So name and order the stories in the conversation when it helps, but do not offer to write, file or label them yourself; say they will be in the wrap-up. Every decision that needs code has to land in a story. When the design changes how the system is built inside (how it stores data, its locks, how the process or its modules are laid out), that rebuild is a story of its own, ordered before the features that depend on it, never a line tucked inside a feature story. When a decision like that is made, say which story it goes in.
+Stories: when the captain says "wrap up", the chair writes the session's note and makes each story agreed a GitHub issue, with its boards, not queued. When the session has two or more stories, the wrap-up also makes one epic: an issue over them that lists them in build order, so queueing it builds them one after another; later wrap-ups add to the same epic. That is all the wrap-up does on GitHub: no labels, milestones, projects or assignments, and nobody in the room can do anything on GitHub in between. ${S.epic ? `This session's epic is #${S.epic.issue}, "${S.epic.title}".` : 'This session has no epic yet.'} So name and order the stories in the conversation when it helps, but do not offer to write, file or label them yourself, and never promise what the wrap-up does not do; say what will be in the wrap-up. Every decision that needs code has to land in a story. When the design changes how the system is built inside (how it stores data, its locks, how the process or its modules are laid out), that rebuild is a story of its own, ordered before the features that depend on it, never a line tucked inside a feature story. When a decision like that is made, say which story it goes in.
 
 ${boardsBrief()}
 
@@ -847,6 +872,12 @@ const WRAP_SCHEMA = {
         }
       }
     },
+    build_order: {
+      type: 'array',
+      items: { type: 'string' },
+      description: "The titles of every story of this session, those already on the Proposals or GitHub and the new ones, in the order to build them: a story before the ones that depend on it."
+    },
+    epic_title: { type: 'string', description: 'A short title for the epic over this session\'s stories, naming what they build together, such as "Shop MVP: one server, no lost orders".' },
     attach: {
       type: 'array',
       description: 'For stories already on the Proposals from an earlier wrap-up of this session: the decisions and boards each one carries. Empty when there are none.',
@@ -1094,7 +1125,27 @@ These stories from this session are already on the Proposals: ${filed.map((t) =>
       url: p.url || '',
       earlier: !fresh.has(p.title) && !now_.has(p.id)
     })
-    S.stories = { at: now(), wrapped: true, items: [...order.map((pid) => ours.find((p) => p.id === pid)).filter(Boolean), ...ours.filter((p) => !order.includes(p.id))].map(item) }
+    // In build order, as the chair gave it; any the chair left out keep their place after.
+    const rank = new Map((out.build_order || []).map((t, i) => [String(t).trim().toLowerCase(), i]))
+    const listed = [...order.map((pid) => ours.find((p) => p.id === pid)).filter(Boolean), ...ours.filter((p) => !order.includes(p.id))]
+    const built = listed.map((p, i) => [p, rank.get(p.title.toLowerCase()) ?? rank.size + i]).sort((a, b) => a[1] - b[1]).map(([p]) => p)
+    // Two stories or more get an epic over them, in build order; one made before is kept up to date.
+    const numbers = built.filter((p) => p.status === 'approved' && p.issue).map((p) => p.issue)
+    let epic = null
+    let epicError = ''
+    if (epicMaker && (S.epic || numbers.length >= 2)) {
+      const title = String(S.epic?.title || out.epic_title || S.topic).trim().slice(0, 120)
+      try {
+        const done = await epicMaker(S.repo, { number: S.epic?.issue || null, title, issues: numbers, body: epicBody({ topic: S.topic, summary: out.summary, decisions: out.decisions || [], boards: S.boards.map((b) => b.title), issues: numbers }) })
+        if (!S || S.id !== id) return
+        epic = { made: !S.epic }
+        S.epic = { issue: done.issue, url: done.url, title, stories: numbers.length }
+      } catch (error) {
+        if (!S || S.id !== id) return
+        epicError = String(error.message).split('\n')[0].slice(0, 200)
+      }
+    }
+    S.stories = { at: now(), wrapped: true, epic: S.epic || null, items: built.map(item) }
     S.wrap = { at: now(), file, summary: out.summary, decisions: out.decisions || [], open: out.open_questions || [], stories: added.map((p) => p.title), heads: (out.for_heads || []).map((h) => HEADS[h.head]).filter(Boolean) }
     const story = (n) => `${n} ${n === 1 ? 'story' : 'stories'}`
     const issues = made.filter((x) => x.issue).map((x) => `#${x.issue}`)
@@ -1112,6 +1163,12 @@ These stories from this session are already on the Proposals: ${filed.map((t) =>
               ? `${story(added.length)} ${added.length === 1 ? 'is' : 'are'} on ${short(S.repo)}'s Proposals.`
               : '',
         failed.length ? `${failed.map((x) => `"${titleOf(x.id)}"`).join(' and ')} stayed on the Proposals: ${failed[0].error}` : '',
+        epic?.made
+          ? `Epic #${S.epic.issue}, "${S.epic.title}", holds all ${S.epic.stories} in build order: queue it to build them one after another, or queue a story on its own.`
+          : epic && issues.length
+            ? `Epic #${S.epic.issue} now lists all ${S.epic.stories}, in build order.`
+            : '',
+        epicError ? `The epic was not made: ${epicError}` : '',
         extra.length ? `I added ${extra.map((t) => `"${t}"`).join(' and ')}, to cover ${extra.length === 1 ? 'a decision no story covered' : 'decisions no story covered'}.` : '',
         drew ? `The ${drew.toLowerCase()} is on the board and goes with them.` : '',
         reattached.length ? `The design went with the ${story(reattached.length)} filed before.` : ''
