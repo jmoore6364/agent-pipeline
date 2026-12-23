@@ -13,24 +13,35 @@ writeFileSync(path.join(home, 'repos.json'), JSON.stringify([{ name: 'me/dojo', 
 
 const holo = await import('../src/holodeck.mjs')
 const { board } = await import('../src/crew.mjs')
-const { proposals } = await import('../src/knowledge.mjs')
+const { proposalBody, proposals } = await import('../src/knowledge.mjs')
 const { _useModel, boardAction, cleanMember, endSession, findPast, hearHolo, holoState, panel, pastSessions, removeMember, resumeSession, saveMember, startSession, viewPast } = holo
 
 // A stand-in for the models: it answers by the shape asked for, and keeps a log.
 const calls = []
 let pickShip = false
 let pickWho = ['designer']
-let wrapStories = [{ title: 'Queue signup alerts', why: 'So a slow provider does not block signups.', criteria: ['A signup returns before the alert is sent.'] }]
+let needData = false
+let wrapStories = [
+  { title: 'Queue signup alerts', why: 'So a slow provider does not block signups.', criteria: ['A signup returns before the alert is sent.'], decisions: ['Alerts go through a queue.'], boards: ['System overview', 'Data model'], added: false },
+  { title: 'Rebuild the alert sender around the queue', why: 'The queue changes how alerts are sent inside.', criteria: ['Alerts are sent only by the queue worker.'], decisions: ['Alerts go through a queue.'], boards: [], added: true }
+]
+let attach = []
 _useModel(async ({ who, schema, prompt }) => {
   calls.push({ who, kind: Object.keys(schema.properties).join(','), prompt })
   if (schema.properties.ship) return { speakers: pickWho, ship: pickShip }
   if (schema.properties.say) return { say: `${who} has a view.`, draw_board: who === 'Architect' ? 'System overview' : '', draw_change: 'the parts' }
+  if (schema.properties.needed) return { needed: needData, title: 'Data model', change: 'the alerts table' }
   if (schema.properties.html) return { title: 'System overview', html: `<svg><text>v${calls.length}</text></svg>`, why: 'Shows the parts.' }
   return {
     summary: 'We designed the alerts.',
     decisions: ['Alerts go through a queue.'],
     open_questions: ['Which email provider?'],
     stories: wrapStories,
+    attach,
+    boards_text: [
+      { title: 'System overview', text: 'Signup posts to the API, which puts an alert on the queue.' },
+      { title: 'Data model', text: 'alerts(id, user_id, sent_at), one user has many alerts.' }
+    ],
     for_heads: [{ head: 'setup-doctor', says: 'A new alerts queue is planned.' }]
   }
 })
@@ -144,8 +155,10 @@ test('something meant for the ship is passed back to it, and left out of the ses
 })
 
 test('wrapping up writes the note, adds the stories as proposals, and tells the heads', async () => {
+  needData = true
   await hearHolo('guess we can wrap up.')
   const s = await settled()
+  needData = false
   assert.ok(s.wrap)
   assert.ok(existsSync(s.wrap.file))
   const note = readFileSync(s.wrap.file, 'utf8')
@@ -153,21 +166,54 @@ test('wrapping up writes the note, adds the stories as proposals, and tells the 
   assert.match(note, /Alerts go through a queue/)
   assert.match(note, /\[System overview\]\(system-overview\.html\)/)
   assert.ok(existsSync(path.join(path.dirname(s.wrap.file), 'system-overview.html')))
-  assert.deepEqual(proposals('me/dojo').map((p) => [p.title, p.source]), [['Queue signup alerts', 'holodeck']])
+  assert.deepEqual(
+    proposals('me/dojo').map((p) => [p.title, p.source]),
+    [
+      ['Queue signup alerts', 'holodeck'],
+      ['Rebuild the alert sender around the queue', 'holodeck']
+    ]
+  )
   assert.ok(board().some((n) => n.from === 'setup-doctor' && /alerts queue/.test(n.says)))
-  assert.match(s.messages.at(-1).text, /1 story is waiting/)
+
+  // The design stores data and nobody drew it: the wrap-up drew the data model first, under the title asked for.
+  assert.deepEqual(s.boards.map((b) => b.title), ['System overview', 'Data model'])
+  assert.match(s.messages.at(-1).text, /2 stories are waiting/)
+  assert.match(s.messages.at(-1).text, /I added "Rebuild the alert sender around the queue"/)
+  assert.match(s.messages.at(-1).text, /data model is on the board/)
+  assert.match(calls.find((c) => c.who === 'The chair' && c.kind.startsWith('summary')).prompt, /that rebuild is its own story/)
+  assert.match(note, /_Added by the chair to cover a decision._/)
+  assert.match(note, /alerts\(id, user_id, sent_at\)/)
+
+  // Each story carries its boards (a story naming none gets them all), from the note, and the issue has them.
+  const [queued, rebuild] = proposals('me/dojo')
+  assert.deepEqual(queued.design.boards.map((b) => [b.title, b.file]), [['System overview', 'system-overview.html'], ['Data model', 'data-model.html']])
+  assert.equal(queued.design.boards[1].text, 'alerts(id, user_id, sent_at), one user has many alerts.')
+  assert.deepEqual(queued.design.decisions, ['Alerts go through a queue.'])
+  assert.equal(queued.design.note, path.dirname(s.wrap.file))
+  assert.equal(rebuild.design.boards.length, 2)
+  const body = proposalBody(queued)
+  assert.match(body, /## Design/)
+  assert.match(body, /Decisions this story carries:\n- Alerts go through a queue\./)
+  assert.match(body, /### Data model\n\nalerts\(id/)
+  assert.match(body, /<details><summary>Drawing source: System overview \(HTML and SVG\)<\/summary>\n\n```html\n<svg>/)
 
   // Wrapping up again: the chair is told what is already filed, and a reworded copy is not added twice.
+  // Stories filed before get the design too: attached again, to the boards named now.
   calls.length = 0
   wrapStories = [
     { title: 'Send signup alerts through a queue', why: 'Signups should not wait on email.', criteria: ['Signup returns first.'] },
-    { title: 'Retry failed alert emails', why: 'A provider outage should not lose alerts.', criteria: ['A failed email is retried.'] }
+    { title: 'Retry failed alert emails', why: 'A provider outage should not lose alerts.', criteria: ['A failed email is retried.'], boards: ['Data model'] }
   ]
+  attach = [{ title: 'Queue signup alerts', decisions: ['Alerts go through a queue.'], boards: ['Data model'] }]
   await hearHolo('ok wrap it up again')
   const again = await settled()
-  assert.match(calls.find((c) => c.who === 'The chair').prompt, /already on the Proposals: "Queue signup alerts"/)
-  assert.deepEqual(proposals('me/dojo').map((p) => p.title), ['Queue signup alerts', 'Retry failed alert emails'])
+  attach = []
+  assert.match(calls.find((c) => c.who === 'The chair' && c.kind.startsWith('summary')).prompt, /already on the Proposals: "Queue signup alerts"/)
+  assert.ok(!calls.some((c) => c.kind.startsWith('needed')), 'a data model is on the board, so it is not asked for again')
+  assert.deepEqual(proposals('me/dojo').map((p) => p.title), ['Queue signup alerts', 'Rebuild the alert sender around the queue', 'Retry failed alert emails'])
   assert.deepEqual(again.wrap.stories, ['Retry failed alert emails'])
+  assert.deepEqual(proposals('me/dojo')[0].design.boards.map((b) => b.title), ['Data model'])
+  assert.match(again.messages.at(-1).text, /attached to the 1 story filed before/)
 })
 
 test('ending a session keeps it among the past ones', async () => {
@@ -183,7 +229,7 @@ test('past sessions are listed, can be looked at, and found by system and topic'
   const [p] = pastSessions()
   assert.equal(p.topic, 'signup alerts')
   assert.equal(p.wrapped, true)
-  assert.equal(p.boards, 1)
+  assert.equal(p.boards, 2) // the overview, and the data model the wrap-up drew
   assert.ok(p.speakers.includes('architect'))
   assert.equal(findPast({ repo: 'me/dojo' }).id, p.id)
   assert.equal(findPast({ topic: 'the alerts' }).id, p.id)

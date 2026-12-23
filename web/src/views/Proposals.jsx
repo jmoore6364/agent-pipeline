@@ -1,6 +1,6 @@
 import { AnimatePresence, motion } from 'motion/react'
-import { useState } from 'react'
-import { post } from '../api.js'
+import { useEffect, useRef, useState } from 'react'
+import { get, post } from '../api.js'
 import { minutesSince } from '../lib.js'
 import { Button, ConfirmButton, Empty, Panel, Pill } from '../ui.jsx'
 
@@ -9,6 +9,7 @@ export function origin(p) {
   if (p.source?.kind === 'scout') return 'Found by the scout'
   if (p.source?.kind === 'skill') return `From the ${p.source.skill} skill`
   if (p.source?.story) return `Noticed while reviewing #${p.source.story}`
+  if (p.source === 'holodeck') return p.design ? `From the Holodeck: ${p.design.topic}` : 'From the Holodeck'
   return 'Proposed by an agent'
 }
 
@@ -17,6 +18,77 @@ const when = (iso) => {
   if (minutes < 60) return `${minutes} min ago`
   if (minutes < 48 * 60) return `${Math.round(minutes / 60)} h ago`
   return new Date(iso).toLocaleDateString(undefined, { month: 'short', day: 'numeric' })
+}
+
+/** A board attached to a proposal, in a dialog: the drawing in a sealed frame, and the board in words below. */
+function BoardDialog({ repo, proposal, index, onClose }) {
+  const ref = useRef(null)
+  const [board, setBoard] = useState(null)
+  const [error, setError] = useState('')
+  useEffect(() => {
+    ref.current?.showModal()
+    get('proposals/board', { repo: repo.name, id: proposal.id, board: index })
+      .then(setBoard)
+      .catch((e) => setError(e.message))
+  }, [repo.name, proposal.id, index])
+  const title = proposal.design.boards[index]?.title
+  return (
+    <dialog
+      ref={ref}
+      onClose={onClose}
+      aria-label={title}
+      className="m-auto w-[min(1200px,94vw)] rounded-md border border-line bg-raised p-0 text-text backdrop:bg-black/70"
+    >
+      <div className="flex items-center gap-3 border-b border-line px-4 py-2.5">
+        <h3 className="m-0 flex-1 text-[16px] font-semibold">{title}</h3>
+        <span className="font-mono text-xs text-dim">{proposal.title}</span>
+        <Button onClick={() => ref.current?.close()} className="min-h-9">
+          Close
+        </Button>
+      </div>
+      {error ? (
+        <p className="m-0 p-4 text-sm text-coral">{error}</p>
+      ) : !board ? (
+        <p className="m-0 p-4 text-sm text-dim">Opening the board…</p>
+      ) : (
+        <>
+          <div className="relative aspect-video w-full bg-[#0B1220]">
+            <iframe title={board.title} sandbox="" srcDoc={board.html} className="absolute inset-0 size-full border-0" />
+          </div>
+          {board.text && <p className="m-0 max-h-48 overflow-auto px-4 py-3 text-sm leading-snug whitespace-pre-line text-dim">{board.text}</p>}
+        </>
+      )}
+    </dialog>
+  )
+}
+
+/** The design a proposal carries from a Holodeck session: its boards to open, and the decisions it builds. */
+function DesignRow({ proposal: p, repo, open }) {
+  const [showing, setShowing] = useState(null)
+  const d = p.design
+  if (!d?.boards?.length && !d?.decisions?.length) return null
+  return (
+    <div className="flex flex-col gap-1.5">
+      {d.boards?.length > 0 && (
+        <div className="flex flex-wrap items-center gap-2">
+          <span className="text-xs text-dim">Design:</span>
+          {d.boards.map((b, i) => (
+            <Button key={b.title} className="min-h-8 text-xs" onClick={() => setShowing(i)}>
+              {b.title}
+            </Button>
+          ))}
+        </div>
+      )}
+      {open && d.decisions?.length > 0 && (
+        <ul className="m-0 flex list-disc flex-col gap-0.5 pl-5 text-xs text-dim">
+          {d.decisions.map((x) => (
+            <li key={x}>{x}</li>
+          ))}
+        </ul>
+      )}
+      {showing !== null && <BoardDialog repo={repo} proposal={p} index={showing} onClose={() => setShowing(null)} />}
+    </div>
+  )
 }
 
 /** One open proposal with its three answers. `compact` leaves the criteria folded away. */
@@ -69,6 +141,7 @@ export function ProposalCard({ proposal: p, repo, fail, toast, compact = false }
           {p.files.length > 0 && <p className="m-0 font-mono text-xs break-all text-dim">{p.files.join(' · ')}</p>}
         </>
       )}
+      <DesignRow proposal={p} repo={repo} open={open} />
       <div className="flex flex-wrap gap-2">
         <Button tone="mint" shape="left" disabled={Boolean(busy)} onClick={() => act('approve')}>
           {busy === 'approve' ? 'Creating…' : 'Approve'}
