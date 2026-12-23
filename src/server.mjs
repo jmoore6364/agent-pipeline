@@ -24,13 +24,13 @@ import { autoMergeTick, holdMerge, mergeSoon, plannedMerge, reasonText } from '.
 import { baseFix, fixPrompt, startBaseFix } from './basefix.mjs'
 import { chatAgent, chatOf, clearStaleRun, closeNote, crewSummary, crewTick, decidePending, deleteAgent, eventsBetween, getAgent, listAgents, observe, onCrewEvent, postNote, runAgent, saveAgent, seedCrew } from './crew.mjs'
 import { STATIONS, askOfficer, checksOf, commsState, echoOf, hear, quickMatch, readComms, shipPicture, stripWake } from './command.mjs'
-import { boardAction, endSession, findPast, hearHolo, holoState, removeMember, resetPanel, resumeSession, saveMember, session as holoSession, startSession, viewPast } from './holodeck.mjs'
+import { NOTES_DIR, boardAction, endSession, findPast, hearHolo, holoState, removeMember, resetPanel, resumeSession, saveMember, session as holoSession, startSession, viewPast } from './holodeck.mjs'
 import { cleanSpeech, quietNow, speechSettings, stopEars, synthesize, transcribe, voiceFor, voiceList, voiceStatus, wakeOf, warmEars } from './voice.mjs'
 import { discordStatus, forgetToken, openThread, refreshCommands, saveToken, say, sendTest, sendTo, startDiscord, startPairing, stopDiscord } from './discord.mjs'
 import { answerMessage, chatOpening, costText, lookCap, guessRepo, lookById, lookByThread, lookRunning, lookToProposal, lookToStory, newLook, runLook, setLook } from './look.mjs'
 import { EVENT_KINDS, cleanDiscord, digestTick, discordSettings, notify, notifyState } from './notify.mjs'
 import { installTap, planUsage, removeTap, tapState } from './plan-usage.mjs'
-import { deleteMemory, memories, proposalBody, proposals, saveMemory, updateProposal } from './knowledge.mjs'
+import { deleteMemory, designBoardHtml, memories, proposalBody, proposals, saveMemory, updateProposal } from './knowledge.mjs'
 import {
   ADD_ON_STAGES, DEFAULT_SKILL_SETTINGS, EVENTS, LABEL_PREFIX, NAME, OUTPUTS, appliesTo, clearPending, cleanSettings, deleteDraft,
   deleteSharedSkill, fireEvent, formatSkill, getSkill, listDrafts, listRuns, listSkills, markPending, newDraft, readDraft, repoSkillDir,
@@ -1640,6 +1640,17 @@ async function handle(method, url, body) {
       else if (body.action === 'stop') stopRunner(repo)
       else throw new Error('Unknown action.')
       return {}
+    }
+    case 'GET /api/proposals/board': {
+      // A board attached to a proposal, read from the Holodeck design note it was saved in, and only from there.
+      const repo = findRepo(url.searchParams.get('repo'))
+      const p = proposals(repo.name).find((x) => x.id === url.searchParams.get('id'))
+      const board = p?.design?.boards?.[Number(url.searchParams.get('board'))]
+      if (!board) throw new Error('That board is not attached to the proposal.')
+      const inside = path.resolve(p.design.note || '').startsWith(path.resolve(NOTES_DIR) + path.sep)
+      const html = inside ? designBoardHtml(p.design, board) : ''
+      if (!html) throw new Error('The drawing is gone from the design note.')
+      return { title: board.title, text: board.text || '', html }
     }
     case 'POST /api/proposals': {
       const repo = findRepo(body.repo)

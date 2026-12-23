@@ -12,6 +12,7 @@
 // both write them, each with a quick read-modify-write.
 
 import { randomBytes } from 'node:crypto'
+import { readFileSync } from 'node:fs'
 import path from 'node:path'
 import { readJson, repoPaths, writeJson } from './core.mjs'
 
@@ -60,6 +61,7 @@ export function addProposals(repoName, items, source, openTitles = []) {
       why: String(item.why || '').trim(),
       criteria: (item.criteria || []).map(String).filter(Boolean),
       files: (item.files || []).map(String).filter(Boolean),
+      ...(item.design ? { design: item.design } : {}),
       source,
       createdAt: new Date().toISOString(),
       status: 'open'
@@ -69,6 +71,66 @@ export function addProposals(repoName, items, source, openTitles = []) {
   }
   if (added.length) writeJson(fileFor(repoName, 'proposals'), list)
   return added
+}
+
+/**
+ * Gives open proposals with these titles the design they come from (a later
+ * wrap-up of the same session drawing more, or attaching boards to stories it
+ * filed before). Approved ones are already issues and keep what they had.
+ * Returns the titles changed.
+ */
+export function attachDesign(repoName, items, source = 'holodeck') {
+  const list = proposals(repoName)
+  const done = []
+  for (const item of items || []) {
+    const p = list.find((x) => x.status === 'open' && x.source === source && same(x.title, String(item.title || '')))
+    if (!p || !item.design) continue
+    p.design = item.design
+    done.push(p.title)
+  }
+  if (done.length) writeJson(fileFor(repoName, 'proposals'), list)
+  return done
+}
+
+/** A board's drawing, read from the design note it was saved in; '' when it is gone. */
+export function designBoardHtml(design, board) {
+  if (!design?.note || !board?.file) return ''
+  try {
+    return readFileSync(path.join(design.note, path.basename(board.file)), 'utf8')
+  } catch {
+    return ''
+  }
+}
+
+// The issue body has to fit GitHub's limit (65,536), with room for the rest.
+const DESIGN_ROOM = 56000
+
+/** The Design section of an issue: the decisions it carries, each board in words, and its drawing's source folded away. */
+export function designSection(design) {
+  if (!design) return []
+  const out = ['', '## Design', '', `From the Holodeck session "${design.topic}"${design.date ? ` (${design.date})` : ''}.`]
+  if (design.decisions?.length) out.push('', 'Decisions this story carries:', ...design.decisions.map((d) => `- ${d}`))
+  let room = DESIGN_ROOM - out.join('\n').length
+  const later = []
+  for (const b of design.boards || []) {
+    const words = ['', `### ${b.title}`, '', b.text || '(No description was written for this board.)']
+    room -= words.join('\n').length
+    out.push(...words)
+    later.push(b)
+  }
+  for (const b of later) {
+    const html = designBoardHtml(design, b)
+    if (!html) continue
+    const fold = ['', `<details><summary>Drawing source: ${b.title} (HTML and SVG)</summary>`, '', '```html', html.trim(), '```', '', '</details>']
+    const size = fold.join('\n').length
+    if (size > room) {
+      out.push('', `_The drawing for "${b.title}" is too large for the issue; it is in the design note._`)
+      continue
+    }
+    room -= size
+    out.push(...fold)
+  }
+  return out
 }
 
 export function updateProposal(repoName, id, patch) {
@@ -89,6 +151,7 @@ export function proposalBody(p) {
     '## Acceptance criteria',
     ...p.criteria.map((c) => `- [ ] ${c}`),
     ...(p.files.length ? ['', '## Notes', `Where to look: ${p.files.map((f) => `\`${f}\``).join(', ')}`] : []),
+    ...designSection(p.design),
     '',
     `_Proposed by the agent pipeline${from}._`
   ].join('\n')

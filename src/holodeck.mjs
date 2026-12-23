@@ -19,7 +19,7 @@ import { existsSync, mkdirSync, readdirSync, rmSync, writeFileSync } from 'node:
 import path from 'node:path'
 import { HOME, agentEnv, readJson, record, repos, runAsync, takeSlot, writeJson } from './core.mjs'
 import { MODELS, board as crewBoard, getAgent, postNote, slug } from './crew.mjs'
-import { addProposals } from './knowledge.mjs'
+import { addProposals, attachDesign } from './knowledge.mjs'
 import { stripWake } from './command.mjs'
 import { closest, flat } from './hearing.mjs'
 
@@ -329,7 +329,8 @@ const SHOW = /^(?:show|open|switch to|go to|bring up|pull up)(?: me)?(?: the)? (
 
 /** Where a board's title best matches what was said, if it does. */
 function boardByWords(words, boards) {
-  const w = String(words).toLowerCase()
+  const w = String(words || '').trim().toLowerCase()
+  if (!w) return null
   return boards.find((b) => b.title.toLowerCase() === w) || boards.find((b) => b.title.toLowerCase().includes(w) || w.includes(b.title.toLowerCase())) || null
 }
 
@@ -534,9 +535,9 @@ The others in the room: ${others.map(label).join(', ')}; call them by their name
 
 How to speak: this is spoken aloud in a room, so say one to four sentences, plain and conversational, no markdown or lists. Speak as yourself, to the captain and the others; add what only you would add, agree or disagree with what was said before you, and ask the captain a question when a decision is theirs. Do not repeat what others said.
 
-The board: when the conversation settles something worth seeing (a system diagram, a data model, a flow, a sequence, a screen), ask for it to be drawn with draw_board and draw_change. It is drawn after the turn and goes up only when the captain says yes. Do not ask for a drawing every turn.
+The board: when the conversation settles something worth seeing (a system diagram, a data model, a flow, a sequence, a screen), ask for it to be drawn with draw_board and draw_change. It is drawn after the turn and goes up only when the captain says yes. Do not ask for a drawing every turn. A design is not finished without its pictures: the architecture (the parts and how they connect), a data model (an ERD: tables, keys, relations) whenever the design stores data, and the deployment when servers or hosting come up. When the conversation reaches one that is missing, ask for it. The boards go with the stories, so the agents who build them see what you drew.
 
-Stories: when the captain says "wrap up", the chair writes the session's note and adds the stories agreed to the system's Proposals, for the captain to approve. So name and order the stories in the conversation when it helps, but do not offer to write, file or label them yourself; say they will be in the wrap-up.
+Stories: when the captain says "wrap up", the chair writes the session's note and adds the stories agreed to the system's Proposals, for the captain to approve. So name and order the stories in the conversation when it helps, but do not offer to write, file or label them yourself; say they will be in the wrap-up. Every decision that needs code has to land in a story. When the design changes how the system is built inside (how it stores data, its locks, how the process or its modules are laid out), that rebuild is a story of its own, ordered before the features that depend on it, never a line tucked inside a feature story. When a decision like that is made, say which story it goes in.
 
 ${boardsBrief()}
 
@@ -610,7 +611,7 @@ const DRAW_RULES = `The drawing is shown on a large dark screen, in a sealed fra
 - Use the real names from the code and the conversation.`
 
 /** Draws a board (or a new version of one) in the background; it waits for the captain's yes unless the board was empty. */
-async function draw(m, title, change, { direct = false } = {}, hooks = {}) {
+async function draw(m, title, change, { direct = false, keepTitle = false, said = '' } = {}, hooks = {}) {
   const changed = () => hooks.changed?.()
   const id = S.id
   S.drawing = { by: m.id, title, at: now() }
@@ -634,12 +635,12 @@ ${existing ? `The board as it is now (change it; keep what still holds):\n${exis
     if (!S || S.id !== id) return
     const html = String(out.html || '')
     if (!/<(svg|div|table|body|html)/i.test(html)) throw new Error('the drawing came back empty')
-    const proposal = { id: newId(), by: m.id, board: existing?.id || null, title: existing?.title || String(out.title || title).slice(0, 60), html: html.slice(0, 200_000), why: String(out.why || change).slice(0, 300), at: now() }
+    const proposal = { id: newId(), by: m.id, board: existing?.id || null, title: existing?.title || String((keepTitle ? title : out.title) || title).slice(0, 60), html: html.slice(0, 200_000), why: String(out.why || change).slice(0, 300), at: now() }
     S.drawing = null
     if (direct) {
       S.proposal = proposal
       applyProposal()
-      say(m.id, `The first board is up: ${proposal.title}.`, { board: true })
+      say(m.id, said || `The first board is up: ${proposal.title}.`, { board: true })
     } else {
       S.proposal = proposal
       save()
@@ -709,8 +710,29 @@ const WRAP_SCHEMA = {
     open_questions: { type: 'array', items: { type: 'string' } },
     stories: {
       type: 'array',
-      description: 'Stories the session agreed to build, in the order to build them; none when nothing was agreed.',
-      items: { type: 'object', required: ['title', 'why', 'criteria'], properties: { title: { type: 'string' }, why: { type: 'string' }, criteria: { type: 'array', items: { type: 'string' } } } }
+      description: 'Stories the session agreed to build, in the order to build them, plus any needed to cover a decision no agreed story covers; none when nothing was agreed.',
+      items: {
+        type: 'object',
+        required: ['title', 'why', 'criteria', 'decisions', 'boards', 'added'],
+        properties: {
+          title: { type: 'string' },
+          why: { type: 'string' },
+          criteria: { type: 'array', items: { type: 'string' } },
+          decisions: { type: 'array', items: { type: 'string' }, description: 'The decisions, from the decisions list, that this story builds.' },
+          boards: { type: 'array', items: { type: 'string' }, description: 'Titles of the boards the agent building this story needs to see.' },
+          added: { type: 'boolean', description: 'True when the panel did not name this story and you added it to cover a decision.' }
+        }
+      }
+    },
+    attach: {
+      type: 'array',
+      description: 'For stories already on the Proposals from an earlier wrap-up of this session: the decisions and boards each one carries. Empty when there are none.',
+      items: { type: 'object', required: ['title', 'decisions', 'boards'], properties: { title: { type: 'string' }, decisions: { type: 'array', items: { type: 'string' } }, boards: { type: 'array', items: { type: 'string' } } } }
+    },
+    boards_text: {
+      type: 'array',
+      description: 'Each board described in words, for someone who cannot see it: the parts and what connects them, or the tables with their keys, fields and relations, or the steps of a flow. Real names, a short paragraph or list each.',
+      items: { type: 'object', required: ['title', 'text'], properties: { title: { type: 'string' }, text: { type: 'string' } } }
     },
     for_heads: {
       type: 'array',
@@ -720,7 +742,58 @@ const WRAP_SCHEMA = {
   }
 }
 
-/** The chair (the first officer) sums up: the note, the heads' notes, the stories as proposals. */
+const NEED_SCHEMA = {
+  type: 'object',
+  required: ['needed', 'title', 'change'],
+  properties: {
+    needed: { type: 'boolean', description: 'True when the design stores data and no board drawn so far shows its data model.' },
+    title: { type: 'string', description: 'The board title, such as "Data model".' },
+    change: { type: 'string', description: 'What the data model should show: the tables or records, their keys and fields, and how they relate, from what was said.' }
+  }
+}
+
+// A board that already shows the data model.
+const DATA_BOARD = /\b(data ?model|erd|schema|tables?|entities|database)\b/i
+
+const boardsWithHtml = () =>
+  S.boards.map((b) => `"${b.title}" (${b.versions.length} version${b.versions.length === 1 ? '' : 's'}; latest: ${b.versions[b.at].why}). Its drawing:\n${b.versions[b.at].html.slice(0, 12000)}`).join('\n\n') || 'none'
+
+/** Before the stories are written: a design that stores data gets its data model drawn, if nobody drew one. */
+async function drawDataModel(model, hooks) {
+  if (!S.boards.length || S.boards.some((b) => DATA_BOARD.test(b.title))) return null
+  const need = await runModel({
+    who: 'The chair',
+    model,
+    schema: NEED_SCHEMA,
+    prompt: `You chaired a design session in the ship's Holodeck on ${short(S.repo)} about "${S.topic}". Before writing it up: does the design store data (a database, files, saved records) without a board showing its data model? If so, say what the data model should show, from what was actually said.
+
+Boards drawn: ${S.boards.map((b) => `"${b.title}" (${b.versions[b.at].why})`).join('; ')}.
+
+The whole conversation:\n\n${transcript(200)}`
+  })
+  if (!need?.needed || !S) return null
+  const members = panel().filter((m) => m.enabled)
+  const m = members.find((x) => x.id === 'architect') || members[0]
+  if (!m) return null
+  const title = String(need.title || 'Data model').trim().slice(0, 60) || 'Data model'
+  const before = S.boards.length
+  await draw(m, title, need.change || 'the data model', { direct: true, keepTitle: true, said: `Before the wrap-up, I drew the ${title.toLowerCase()} from what we agreed, so the stories carry it.` }, hooks)
+  return S && S.boards.length > before ? title : null
+}
+
+/** The boards a story asked for, as attachments: the latest drawing's file in the note, and the board in words. */
+function attached(titles, files, texts) {
+  const picked = []
+  for (const t of titles || []) {
+    const b = boardByWords(t, S.boards)
+    if (b && !picked.includes(b)) picked.push(b)
+  }
+  // A story with no board named still gets the picture of the whole design.
+  const boards = picked.length ? picked : S.boards
+  return boards.map((b) => ({ title: b.title, file: files[b.id], text: texts.find((x) => boardByWords(x.title, [b]))?.text || b.versions[b.at].why }))
+}
+
+/** The chair (the first officer) sums up: the note, the heads' notes, the stories as proposals with their designs. */
 async function wrapUp(hooks = {}) {
   const changed = () => hooks.changed?.()
   const s = load()
@@ -733,26 +806,42 @@ async function wrapUp(hooks = {}) {
   const members = panel()
   // Stories an earlier wrap-up of this session already put on the Proposals: not to be added twice.
   const filed = [...new Set([...(S.filed || []), ...(S.wrap?.stories || [])])]
+  const model = chair?.model && chair.model !== 'claude-haiku-5-5' ? chair.model : 'claude-sonnet-5-5'
   try {
+    const drew = await drawDataModel(model, hooks)
+    if (!S || S.id !== id) return
+    S.busy = { who: 'chair', at: now() }
+    save()
+    changed()
     const out = await runModel({
       who: 'The chair',
-      model: chair?.model && chair.model !== 'claude-haiku-5-5' ? chair.model : 'claude-sonnet-5-5',
+      model,
       schema: WRAP_SCHEMA,
       prompt: `You chaired a design session in the ship's Holodeck on ${short(S.repo)} about "${S.topic}". Sum it up for the captain.
 
 The panel and the heads they work under: ${members.map((m) => `${label(m)} (${HEADS[m.head]}, head id ${m.head})`).join('; ')}.
 
-Boards drawn: ${S.boards.map((b) => `"${b.title}" (${b.versions.length} version${b.versions.length === 1 ? '' : 's'}; latest: ${b.versions.at(-1).why})`).join('; ') || 'none'}.
+Boards drawn, with each one's latest drawing:\n\n${boardsWithHtml()}
 
 The whole conversation:\n\n${transcript(200)}
 
-Write only what was actually said and agreed. Stories are for what the captain agreed to build; each with a short title, why, and acceptance criteria someone could check.${filed.length ? `
+Write only what was actually said and agreed. Stories are for what the captain agreed to build; each with a short title, why, and acceptance criteria someone could check.
 
-This session was wrapped up before, and these stories are already on the Proposals: ${filed.map((t) => `"${t}"`).join('; ')}. Do not list them again, even reworded; list only stories agreed since that are not among them.` : ''}`
+The stories must cover the design. Go through your decisions one by one: each that needs code must be built by a story, and list it in that story's decisions. When the design changes how the system is built inside (how it stores data, its locks, how the process or its modules are laid out), that rebuild is its own story, ordered before the feature stories that depend on it, even if the panel folded it into a feature story; then keep the feature story to what is left. Add a story for any decision no story covers, with added set true. Give each story the boards its builder needs to see.
+
+Describe every board in boards_text, from its drawing.${filed.length ? `
+
+This session was wrapped up before, and these stories are already on the Proposals: ${filed.map((t) => `"${t}"`).join('; ')}. Do not list them again, even reworded; list only stories agreed since that are not among them, or needed to cover a decision none of them covers. Give each of the filed ones its decisions and boards in attach.` : ''}`
     })
     if (!S || S.id !== id) return
-    const file = writeNote(out)
-    const added = out.stories?.length ? addProposals(S.repo, out.stories.map((x) => ({ title: x.title, why: `${x.why} (From the Holodeck session "${S.topic}".)`, criteria: x.criteria })), 'holodeck', filed) : []
+    const { file, dir, files } = writeNote(out)
+    const texts = out.boards_text || []
+    const designFor = (x) => ({ session: S.id, topic: S.topic, date: S.startedAt.slice(0, 10), note: dir, decisions: (x.decisions || []).map(String).filter(Boolean), boards: attached(x.boards, files, texts) })
+    const added = out.stories?.length ? addProposals(S.repo, out.stories.map((x) => ({ title: x.title, why: `${x.why} (From the Holodeck session "${S.topic}".)`, criteria: x.criteria, design: designFor(x) })), 'holodeck', filed) : []
+    const fresh = new Set(added.map((p) => p.title))
+    const extra = (out.stories || []).filter((x) => x.added && fresh.has(x.title)).map((x) => x.title)
+    // Only stories this session filed before: attachDesign matches open proposals by title.
+    const reattached = filed.length ? attachDesign(S.repo, (out.attach || []).filter((x) => !fresh.has(x.title)).map((x) => ({ title: x.title, design: designFor(x) }))) : []
     S.filed = [...filed, ...added.map((p) => p.title)]
     for (const h of out.for_heads || []) {
       if (!(h.head in HEADS) || !String(h.says || '').trim()) continue
@@ -761,7 +850,20 @@ This session was wrapped up before, and these stories are already on the Proposa
       } catch {}
     }
     S.wrap = { at: now(), file, summary: out.summary, decisions: out.decisions || [], open: out.open_questions || [], stories: added.map((p) => p.title), heads: (out.for_heads || []).map((h) => HEADS[h.head]).filter(Boolean) }
-    say('chair', `${out.summary}${added.length ? ` ${added.length} ${added.length === 1 ? 'story is' : 'stories are'} waiting for you on ${short(S.repo)}'s Proposals.` : ''} The note is saved.`)
+    const story = (n) => `${n} ${n === 1 ? 'story' : 'stories'}`
+    say(
+      'chair',
+      [
+        out.summary,
+        added.length ? `${story(added.length)} ${added.length === 1 ? 'is' : 'are'} waiting for you on ${short(S.repo)}'s Proposals, with the boards they need.` : '',
+        extra.length ? `I added ${extra.map((t) => `"${t}"`).join(' and ')}, to cover ${extra.length === 1 ? 'a decision no story covered' : 'decisions no story covered'}.` : '',
+        drew ? `The ${drew.toLowerCase()} is on the board and goes with them.` : '',
+        reattached.length ? `The design is attached to the ${story(reattached.length)} filed before.` : '',
+        'The note is saved.'
+      ]
+        .filter(Boolean)
+        .join(' ')
+    )
   } catch (error) {
     if (!S || S.id !== id) return
     say('chair', '', { error: String(error.message).split('\n')[0] })
@@ -773,15 +875,18 @@ This session was wrapped up before, and these stories are already on the Proposa
   changed()
 }
 
-/** The design note: markdown, with each board's latest version beside it as HTML. */
+/** The design note: markdown, with each board's latest version beside it as HTML. Returns where, and each board's file by its id. */
 function writeNote(out) {
   const dir = path.join(NOTES_DIR, slug(short(S.repo)), `${S.startedAt.slice(0, 10)}-${slug(S.topic)}`)
   mkdirSync(dir, { recursive: true })
+  const files = {}
   const boards = S.boards.map((b) => {
     const file = `${slug(b.title) || b.id}.html`
     writeFileSync(path.join(dir, file), b.versions[b.at].html)
+    files[b.id] = file
     return { title: b.title, file, why: b.versions[b.at].why }
   })
+  const described = (b) => out.boards_text?.find((x) => boardByWords(x.title, [{ title: b.title }]))?.text
   const list = (items) => (items?.length ? items.map((x) => `- ${x}`).join('\n') : '- None.')
   const text = `# ${S.topic}
 
@@ -799,11 +904,20 @@ ${list(out.open_questions)}
 
 ## Boards
 
-${boards.length ? boards.map((b) => `- [${b.title}](${b.file}): ${b.why}`).join('\n') : '- None drawn.'}
+${boards.length ? boards.map((b) => `- [${b.title}](${b.file}): ${b.why}${described(b) ? `\n\n  ${described(b).replace(/\n/g, '\n  ')}` : ''}`).join('\n') : '- None drawn.'}
 
 ## Stories
 
-${out.stories?.length ? out.stories.map((x) => `### ${x.title}\n\n${x.why}\n\n${x.criteria.map((c) => `- [ ] ${c}`).join('\n')}`).join('\n\n') : 'None agreed.'}
+${
+  out.stories?.length
+    ? out.stories
+        .map(
+          (x) =>
+            `### ${x.title}\n\n${x.why}${x.added ? '\n\n_Added by the chair to cover a decision._' : ''}\n\n${x.criteria.map((c) => `- [ ] ${c}`).join('\n')}${x.decisions?.length ? `\n\nDecisions it builds:\n${x.decisions.map((d) => `- ${d}`).join('\n')}` : ''}${x.boards?.length ? `\n\nBoards: ${x.boards.join(', ')}` : ''}`
+        )
+        .join('\n\n')
+    : 'None agreed.'
+}
 
 ## Transcript
 
@@ -811,7 +925,7 @@ ${S.messages.filter((x) => x.text).map((x) => `**${whoName(x.from)}:** ${x.text}
 `
   const file = path.join(dir, 'note.md')
   writeFileSync(file, text)
-  return file
+  return { file, dir, files }
 }
 
 export const notesExist = () => existsSync(NOTES_DIR)
