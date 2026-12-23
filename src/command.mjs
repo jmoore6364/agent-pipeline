@@ -429,14 +429,31 @@ const firstLine = (error) => String(error?.message || error).split('\n')[0]
 /** Words reduced to their letters, for comparing what was heard with what was said. */
 const wordsOf = (text) => String(text || '').toLowerCase().replace(/[^a-z0-9 ]+/g, ' ').split(/\s+/).filter(Boolean)
 
+/** The longest run of `said`, word for word in order, found anywhere in `words`. */
+function longestRun(said, words) {
+  let best = 0
+  for (let i = 0; i < said.length; i++) {
+    for (let j = 0; j < words.length; j++) {
+      let k = 0
+      while (i + k < said.length && j + k < words.length && said[i + k] === words[j + k]) k++
+      if (k > best) best = k
+    }
+  }
+  return best
+}
+
 /**
- * Whether what was heard is the ship's own voice coming back: most of its words are in
- * something the ship said in the last minute. Short commands ("yes", "show peach") are
- * only an echo if the ship said exactly that.
+ * Whether what was heard is the ship's own voice coming back: a stretch of something the
+ * ship (or the Holodeck panel) said in the last minute, word for word and in order, making
+ * up nearly all of what was heard. Using the same words is not enough: answering "let's
+ * build that epic" to a line about building an epic is you, not an echo. Short commands
+ * ("yes", "show peach") are only an echo if the ship said exactly that, and anything you
+ * start with a wake word is you, since the ship does not say its own wake words.
  */
 export function echoOf(heard, messages, now = Date.now()) {
   const said = wordsOf(heard)
   if (!said.length) return false
+  if (/^(computer|captain (to|the) bridge)\b/.test(said.join(' ')) && said.length > 1) return false
   const recent = messages.filter((m) => m.from === 'ship' && Date.parse(m.at) > now - 60_000)
   // The bare wake answer, said by the page itself.
   const lines = [...recent.map((m) => m.text), 'Listening.']
@@ -447,9 +464,8 @@ export function echoOf(heard, messages, now = Date.now()) {
       if (said.join(' ') === words.join(' ')) return true
       continue
     }
-    const pool = new Set(words)
-    const inLine = said.filter((w) => pool.has(w)).length
-    if (inLine / said.length >= 0.7) return true
+    // Whisper may drop or change a word or two of the echo, so nearly all, not every word.
+    if (longestRun(said, words) >= Math.max(3, Math.ceil(said.length * 0.8))) return true
   }
   return false
 }
