@@ -5,7 +5,7 @@
 // 3D preview you look around with the mouse.
 import * as THREE from 'three'
 import { routeVoice, speakerId } from '../voice.js'
-import { BOARD, CAPTION, CHAIR_SEAT, PROPOSAL, TABLE, captionOf, seats, voiceSpot } from './layout.js'
+import { BOARD, CAPTION, PROPOSAL, TABLE, captionOf, seats, storiesSvg, voiceSpot, walkAt } from './layout.js'
 import { COLORS, board as paintBoard, card, label } from './paint.js'
 
 const EYE = 1.2 // a seated head, for the preview; a headset knows its own height
@@ -27,10 +27,11 @@ function setMap(mesh, map) {
 /**
  * Builds the room in `host` (an element it fills). `act(body)` sends a board action
  * ({ action: show|version|apply|reject, … }), `talk(down)` holds or lets go of the
- * microphone, `left()` is called when the headset session ends. Returns
- * { update(view), enterVR(), exitVR(), dispose(), presenting }.
+ * microphone, `left()` is called when the headset session ends, `walked(t)` when you
+ * have walked to the board (t near 1) or back to your seat (near 0). Returns
+ * { update(view), enterVR(), exitVR(), walk(t), dispose(), presenting }.
  */
-export function createRoom(host, { act, talk, left }) {
+export function createRoom(host, { act, talk, left, walked = () => {} }) {
   const renderer = new THREE.WebGLRenderer({ antialias: true })
   renderer.setPixelRatio(Math.min(devicePixelRatio, 2))
   renderer.xr.enabled = true
@@ -82,6 +83,10 @@ export function createRoom(host, { act, talk, left }) {
   scene.add(boardFrame)
   const boardMesh = sheet(BOARD.w, BOARD.h)
   boardMesh.position.set(BOARD.x, BOARD.y, BOARD.z)
+  // Pointing at the board and pressing walks you up to it, or back to your seat.
+  boardMesh.userData.press = () => walk(goal > 0.5 ? 0 : 1)
+  boardMesh.userData.board = true
+  targets.push(boardMesh)
   scene.add(boardMesh)
   const tabs = new THREE.Group() // the boards' titles, above it
   tabs.position.set(BOARD.x, BOARD.y + BOARD.h / 2 + 0.22, BOARD.z)
@@ -110,18 +115,26 @@ export function createRoom(host, { act, talk, left }) {
   proposal.visible = false
   scene.add(proposal)
 
-  // The caption, low in front of you over the table, tilted up to your eyes.
+  // The caption, low in front of you, tilted up to your eyes; it goes with you when you walk.
   const caption = sheet(CAPTION.w, CAPTION.h)
   caption.position.set(CAPTION.x, CAPTION.y, CAPTION.z)
   caption.lookAt(0, EYE, 0)
-  scene.add(caption)
+  rig.add(caption)
 
-  // Leave VR, on the table by your right hand.
+  // Leave VR, by your right hand, wherever you are.
   const leave = button('Leave VR', COLORS.coral, () => exitVR())
   leave.position.set(0.5, TABLE.top + 0.09, -0.62)
   leave.lookAt(0, EYE, 0)
   leave.visible = false
-  scene.add(leave)
+  rig.add(leave)
+
+  // ---------------------------------------------------------------- walking to the board
+  let at = 0 // where you are, 0 your seat to 1 at the board
+  let goal = 0 // where you are going
+  let told = 0
+  function walk(t) {
+    goal = Math.min(1, Math.max(0, t))
+  }
 
   // ---------------------------------------------------------------- the panel
   const people = new Map() // id → { group, card, glow, key, spot }
@@ -155,14 +168,16 @@ export function createRoom(host, { act, talk, left }) {
   function hover(list) {
     const next = new Set(list.filter(Boolean))
     for (const m of targets) {
+      if (m.userData.board) continue // the board stays as it is: a button grows, a wall does not
       const on = next.has(m)
       m.scale.setScalar(on ? 1.08 : 1)
       m.material.opacity = on ? 1 : 0.9
     }
   }
 
-  // In the headset: a ray from each controller; the trigger presses what it points at,
-  // or else holds the microphone open like Hold to talk; the grip always talks.
+  // In the headset: a ray from each controller. The trigger presses what it points at (the
+  // board walks you to it), or else holds the microphone open like Hold to talk. The grip,
+  // pointed at the board, walks you up to it, and anywhere once there, back to your seat.
   const controllers = [0, 1].map((i) => {
     const c = renderer.xr.getController(i)
     const ray = new THREE.Line(new THREE.BufferGeometry().setFromPoints([new THREE.Vector3(0, 0, 0), new THREE.Vector3(0, 0, -1)]), new THREE.LineBasicMaterial({ color: COLORS.cyan, transparent: true, opacity: 0.7 }))
@@ -178,8 +193,10 @@ export function createRoom(host, { act, talk, left }) {
       if (c.userData.talking) talk(false)
       c.userData.talking = false
     })
-    c.addEventListener('squeezestart', () => talk(true))
-    c.addEventListener('squeezeend', () => talk(false))
+    c.addEventListener('squeezestart', () => {
+      if (goal > 0.5) walk(0)
+      else if (c.userData.hit?.object.userData.board) walk(1)
+    })
     c.addEventListener('connected', (e) => (c.userData.source = e.data))
     c.addEventListener('disconnected', () => (c.userData.source = null))
     rig.add(c)
@@ -216,6 +233,23 @@ export function createRoom(host, { act, talk, left }) {
     drag = null
   })
   el.style.cursor = 'grab'
+  // The wheel, W and S (or the arrows) walk you to the board and back.
+  el.addEventListener(
+    'wheel',
+    (e) => {
+      e.preventDefault()
+      walk(goal - e.deltaY * 0.0012)
+    },
+    { passive: false }
+  )
+  el.tabIndex = 0
+  el.addEventListener('keydown', (e) => {
+    const k = e.key.toLowerCase()
+    if (k === 'w' || k === 'arrowup') walk(goal + 0.15)
+    else if (k === 's' || k === 'arrowdown') walk(goal - 0.15)
+    else return
+    e.preventDefault()
+  })
 
   // ---------------------------------------------------------------- voices from their seats
   let audio = null
@@ -277,7 +311,7 @@ export function createRoom(host, { act, talk, left }) {
   }
 
   /**
-   * view: { s (the session), members [{ id, name, role, face }], chair { name, face },
+   * view: { s (the session), members [{ id, name, role, face }]: those in the room,
    *         speaker, names }
    */
   let last = null
@@ -290,21 +324,21 @@ export function createRoom(host, { act, talk, left }) {
 
   function update(view) {
     last = view
-    const { s, members, chair, speaker, names } = view
+    const { s, members, speaker, names } = view
     const ids = members.map((m) => m.id)
     spotOf = (who) => voiceSpot(who, ids)
     const busy = s.busy?.who
     const drawingBy = s.drawing?.by
 
-    // The panel and the chair: a card each, re-painted when what it says changes.
+    // Those in the room, the chair among them: a card each, re-painted when what it says changes.
     const spots = seats(members.length)
-    const everyone = [...members.map((m, i) => ({ ...m, seat: spots[i] })), { id: 'crew-lead', name: chair.name, role: 'Chair · first officer', face: chair.face, seat: CHAIR_SEAT }]
+    const everyone = members.map((m, i) => ({ ...m, seat: spots[i] }))
     for (const id of people.keys()) if (!everyone.some((m) => m.id === id)) {
       const p = people.get(id)
       scene.remove(p.group)
       people.delete(id)
     }
-    showing = { speaking: speaker, thinking: new Set([busy === 'chair' ? 'crew-lead' : busy, drawingBy].filter(Boolean)) }
+    showing = { speaking: speaker, thinking: new Set([busy, drawingBy].filter(Boolean)) }
     for (const m of everyone) {
       const p = person(m.id)
       p.group.position.set(m.seat.x, 0, m.seat.z)
@@ -315,18 +349,21 @@ export function createRoom(host, { act, talk, left }) {
       if (changed(`card ${m.id}`, look)) paint(`card ${m.id}`, card(look), (t) => setMap(p.face, t))
     }
 
-    // The board: the one shown, its version, the other boards' titles.
-    const shown = s.boards.find((b) => b.id === s.shown) || s.boards.at(-1) || null
+    // The board: the one shown (or the stories), its version, the other boards' titles.
+    const stories = s.shown === 'stories' && s.stories
+    const shown = stories ? null : s.boards.find((b) => b.id === s.shown) || s.boards.at(-1) || null
     shownBoard = shown
-    const html = shown?.html || ''
-    if (changed('board', [shown?.id, shown?.at, html.length, html.slice(0, 200)])) paint('board', paintBoard(html, { empty: s.drawing ? 'The first board is being drawn…' : 'Nothing on the board yet.' }), (t) => setMap(boardMesh, t))
-    if (changed('tabs', [s.boards.map((b) => [b.id, b.title]), shown?.id])) {
+    const html = stories ? storiesSvg(s.stories.items, { wrapped: s.stories.wrapped }) : shown?.html || ''
+    if (changed('board', [stories ? 'stories' : shown?.id, shown?.at, html.length, html.slice(0, 200)])) paint('board', paintBoard(html, { empty: s.drawing ? 'The first board is being drawn…' : 'Nothing on the board yet.' }), (t) => setMap(boardMesh, t))
+    const tabList = [...s.boards.map((b) => ({ id: b.id, title: b.title })), ...(s.stories ? [{ id: 'stories', title: `Stories (${s.stories.items.length})` }] : [])]
+    const on = stories ? 'stories' : shown?.id
+    if (changed('tabs', [tabList, on])) {
       clear(tabs)
-      const w = Math.min(1.3, (BOARD.w + 0.4) / Math.max(1, s.boards.length) - 0.06)
-      s.boards.forEach((b, i) => {
-        const on = b.id === shown?.id
-        const t = sheet(w, 0.16, label(b.title, { w: 768, h: 96, size: 44, color: on ? COLORS.cyan : COLORS.dim, edge: on ? COLORS.cyan : COLORS.line, bg: on ? '#0E2440' : COLORS.panel }))
-        t.position.x = (i - (s.boards.length - 1) / 2) * (w + 0.06)
+      const w = Math.min(1.3, (BOARD.w + 0.4) / Math.max(1, tabList.length) - 0.06)
+      tabList.forEach((b, i) => {
+        const lit = b.id === on
+        const t = sheet(w, 0.16, label(b.title, { w: 768, h: 96, size: 44, color: lit ? COLORS.cyan : COLORS.dim, edge: lit ? COLORS.cyan : COLORS.line, bg: lit ? '#0E2440' : COLORS.panel }))
+        t.position.x = (i - (tabList.length - 1) / 2) * (w + 0.06)
         t.userData.press = () => act({ action: 'show', board: b.id })
         targets.push(t)
         tabs.add(t)
@@ -386,10 +423,28 @@ export function createRoom(host, { act, talk, left }) {
   const origin = new THREE.Vector3()
   const dir = new THREE.Vector3()
   const head = new THREE.Vector3()
+  let before = performance.now()
   function frame() {
-    const t = (performance.now() - started) / 1000
+    const nowMs = performance.now()
+    const t = (nowMs - started) / 1000
+    const dt = Math.min(0.1, (nowMs - before) / 1000)
+    before = nowMs
     const xr = renderer.xr.isPresenting
     if (!xr) camera.rotation.set(pitch, yaw, 0, 'YXZ')
+
+    // Walking: an easy glide to where you are going.
+    if (Math.abs(goal - at) > 0.001) {
+      at += (goal - at) * Math.min(1, dt * 4)
+      if (Math.abs(goal - at) < 0.002) at = goal
+      const w = walkAt(at)
+      rig.position.set(w.x, 0, w.z)
+      if (!xr) camera.position.y = EYE + w.rise
+      const side = at > 0.5 ? 1 : 0
+      if (side !== told) {
+        told = side
+        walked(at)
+      }
+    }
     const cam = xr ? renderer.xr.getCamera() : camera
     cam.getWorldPosition(head)
 
@@ -401,6 +456,10 @@ export function createRoom(host, { act, talk, left }) {
       p.group.rotation.y = Math.atan2(head.x - p.group.position.x, head.z - p.group.position.z)
       p.glow.material.color.set(speaking ? COLORS.cyan : COLORS.amber)
       p.glow.material.opacity = speaking ? 0.35 + Math.sin(t * 5) * 0.12 : thinking ? 0.18 + Math.sin(t * 3) * 0.1 : 0
+      // Walked up to the board, those you passed would stand in front of it: they fade, and still speak from their seats.
+      const passed = at > 0.3 && p.group.position.z < rig.position.z
+      p.face.material.opacity = passed ? 0.15 : 1
+      if (passed) p.glow.material.opacity *= 0.3
     }
     drawingNote.material.opacity = 0.6 + Math.sin(t * 4) * 0.4
 
@@ -414,8 +473,15 @@ export function createRoom(host, { act, talk, left }) {
         c.userData.hit = hit
         c.userData.ray.scale.z = hit ? hit.distance : 4
         pointed.push(hit?.object)
-        // The thumbstick steps through the board's versions.
+        // The thumbstick: forward and back walk you to the board and back, left and right step through the board's versions.
         const axes = c.userData.source?.gamepad?.axes || []
+        const y = axes[3] ?? axes[1] ?? 0
+        if (Math.abs(y) > 0.3) {
+          goal = Math.min(1, Math.max(0, goal - y * dt * 0.6))
+          at = goal // the stick moves you directly, with no glide behind it
+          const w = walkAt(at)
+          rig.position.set(w.x, 0, w.z)
+        }
         const x = axes[2] ?? axes[0] ?? 0
         if (Math.abs(x) < 0.3) c.userData.stick = 0
         else if (!c.userData.stick && shownBoard && shownBoard.versions > 1) {
@@ -456,7 +522,7 @@ export function createRoom(host, { act, talk, left }) {
     return asking.then(async (session) => {
       session.addEventListener('end', () => {
         leave.visible = false
-        camera.position.set(0, EYE, 0)
+        camera.position.set(0, EYE + walkAt(at).rise, 0)
         fit()
         left()
       })
@@ -474,6 +540,8 @@ export function createRoom(host, { act, talk, left }) {
     update,
     enterVR,
     exitVR,
+    /** Walks you to the board (1) or back to your seat (0), or anywhere between. */
+    walk,
     /** Starts the voices from their seats in a tab, after a click. */
     sound: startSound,
     get presenting() {

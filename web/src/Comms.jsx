@@ -40,7 +40,7 @@ export default function Comms({ comms, crew, voice, holodeck, fail, go, big = fa
     if (last.text && last.text !== 'On screen.') say(last.text, 'crew-lead')
   }, [comms, messages, go])
 
-  // The Holodeck panel speaks in their own voices; the chair in the first officer's.
+  // The Holodeck panel speaks in their own voices; the computer (and the chair of a session from before rooms were chosen) in the ship's.
   const heardPanel = useRef(null)
   useEffect(() => {
     const keys = panelSaid.map((m) => `${holo.id} ${m.at} ${m.from}`)
@@ -53,7 +53,7 @@ export default function Comms({ comms, crew, voice, holodeck, fail, go, big = fa
       heardPanel.current.add(keys[i])
       // A resumed session brings back its whole conversation: only what was just said is spoken.
       if (Date.now() - Date.parse(m.at) > 60000) continue
-      say(m.text, m.from === 'chair' ? 'crew-lead' : m.from)
+      say(m.text, m.from === 'chair' || m.from === 'computer' ? 'ship' : m.from)
     }
   }, [holodeck]) // eslint-disable-line react-hooks/exhaustive-deps
 
@@ -311,7 +311,8 @@ function VoiceBar({ voice, crew, fail, go, replyAt, waiting = false, keepTalking
       if (seenNotes.current.has(keys[i])) continue
       seenNotes.current.add(keys[i])
       // Notes made while answering a chat were already heard as the answer.
-      if (n.from === 'you' || n.inChat || !voice?.speech?.announce || voice?.quiet) continue
+      // Quiet ones (the Holodeck's word to the heads) are for the board only.
+      if (n.from === 'you' || n.inChat || n.quiet || !voice?.speech?.announce || voice?.quiet) continue
       const name = crew.agents?.find((a) => a.id === n.from)?.name || n.from
       say(`${name}: ${n.says}`, n.from)
     }

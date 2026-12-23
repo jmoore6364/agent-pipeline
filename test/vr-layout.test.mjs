@@ -1,7 +1,7 @@
 // The Holodeck room's layout and surfaces: no browser or three.js needed.
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { BOARD, TABLE, captionOf, seats, svgOf, voiceSpot } from '../web/src/vr/layout.js'
+import { BOARD, STAND, TABLE, captionOf, lines, seats, storiesSvg, svgOf, voiceSpot, walkAt } from '../web/src/vr/layout.js'
 
 test('the panel sits around the table, half each side, none in front of the board or on you', () => {
   for (const n of [1, 2, 5, 8]) {
@@ -46,6 +46,28 @@ test('the caption follows who is speaking, else the last thing said', () => {
 test('voices come from their seats, the chair beside you, the ship from the board', () => {
   const ids = ['architect', 'designer']
   assert.equal(voiceSpot('architect', ids).x, seats(2)[0].x)
-  assert.ok(voiceSpot('crew-lead', ids).x > 0)
+  assert.equal(voiceSpot('computer', ids).z, BOARD.z, 'the computer speaks from the board')
   assert.equal(voiceSpot('ship', ids).z, BOARD.z)
+})
+
+test('walking goes from the seat to in front of the board, and no further', () => {
+  assert.deepEqual(walkAt(0), { x: 0, z: 0, rise: 0 })
+  assert.deepEqual(walkAt(1), { x: STAND.x, z: STAND.z, rise: 0.4 })
+  assert.deepEqual(walkAt(3), walkAt(1))
+  assert.deepEqual(walkAt(-1), walkAt(0))
+  assert.ok(STAND.z > BOARD.z + 1, 'you stop short of the wall')
+})
+
+test('the stories paint as a drawing: escaped, in lines, six at most', () => {
+  assert.deepEqual(lines('one two three four', 9, 5), ['one two', 'three', 'four'])
+  assert.deepEqual(lines('one two three four', 9, 2), ['one two', 'three…'])
+  const story = (n, extra = {}) => ({ title: `Story ${n} <b>`, why: 'Because & so.', criteria: ['a'], decisions: [], boards: ['Data model'], state: 'draft', ...extra })
+  const svg = storiesSvg([story(1, { added: true, state: 'issue', issue: 31 }), ...[2, 3, 4, 5, 6, 7].map((n) => story(n))])
+  assert.ok(svgOf(svg), 'one SVG the room can paint')
+  assert.match(svg, /Story 1 &lt;b&gt;/)
+  assert.match(svg, /Because &amp; so\./)
+  assert.match(svg, /ISSUE #31 · ADDED BY THE CHAIR/)
+  assert.match(svg, /and 1 more on the screen/)
+  assert.ok(!svg.includes('Story 7'))
+  assert.match(storiesSvg([]), /No stories yet/)
 })

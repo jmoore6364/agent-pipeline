@@ -299,7 +299,7 @@ const saveBoard = (notes) => writeJson(BOARD_FILE, notes.slice(-500))
  * Posts a note. A capped agent, a thread past its replies, or an exact repeat of
  * an open note is refused with the reason.
  */
-export function postNote({ from, to = 'you', kind = 'finding', repo = '', says, evidence = [], re = null, inChat = false }, now = Date.now()) {
+export function postNote({ from, to = 'you', kind = 'finding', repo = '', says, evidence = [], re = null, inChat = false, quiet = false }, now = Date.now()) {
   const text = String(says || '').trim().slice(0, 1200)
   if (!text) throw new Error('A note needs something to say.')
   const notes = board(now)
@@ -333,7 +333,9 @@ export function postNote({ from, to = 'you', kind = 'finding', repo = '', says, 
     thread,
     status: 'open',
     // Posted while answering you in chat: the answer already said it, so it is not read out again.
-    ...(inChat ? { inChat: true } : {})
+    ...(inChat ? { inChat: true } : {}),
+    // For the board only, never read aloud: the Holodeck's word to the heads, while you are in the room.
+    ...(quiet ? { quiet: true } : {})
   }
   notes.push(note)
   saveBoard(notes)

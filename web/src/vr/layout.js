@@ -26,7 +26,15 @@ export function seats(n) {
   return [...spread(left).map((d) => place(d, -1)), ...spread(right).map((d) => place(d, 1))]
 }
 
-export const CHAIR_SEAT = { x: 0.95, z: -0.3, yaw: Math.atan2(TABLE.x - 0.95, TABLE.z + 0.3) }
+/** Where you stand to look at the board up close; walking goes from your seat (0) to here (1). */
+export const STAND = { x: 0, z: BOARD.z + 2.1 }
+export const STAND_RISE = 0.4 // in the preview you stand up as you walk: a headset knows your height itself
+
+/** Your place on the walk from your seat to the board, t from 0 to 1. */
+export const walkAt = (t) => {
+  const k = Math.min(1, Math.max(0, t))
+  return { x: STAND.x * k + 0, z: STAND.z * k + 0, rise: STAND_RISE * k } // + 0: no -0 at the seat
+}
 
 /**
  * A board's drawing as a standalone SVG to paint into the room, or null when the board
@@ -47,23 +55,83 @@ export function svgOf(html, w = 2048, h = 1152) {
 
 /**
  * The line under the board: what the one speaking said, or else the last thing said.
- * `speaker` is who the page is playing now ('crew-lead' for the chair).
+ * `speaker` is who the page is playing now: 'ship' for the computer, 'crew-lead' for the
+ * chair of a session from before the room was chosen.
  */
 export function captionOf(messages, speaker, names) {
   const said = (messages || []).filter((m) => m.text)
-  const from = speaker === 'crew-lead' ? 'chair' : speaker
+  const from = speaker === 'ship' ? 'computer' : speaker === 'crew-lead' ? 'chair' : speaker
   const m = (from && said.findLast((x) => x.from === from)) || said.at(-1)
   if (!m) return { who: '', text: 'The panel is listening.' }
   return { who: names[m.from] || m.from, text: m.text, you: m.from === 'you' }
 }
 
-/** Where a voice comes from: a specialist's seat, the chair beside you, or the board for the ship. */
+/** Where a voice comes from: a specialist's seat, or the board for the computer (and anyone not in the room). */
 export function voiceSpot(who, ids) {
   const at = ids.indexOf(who)
   if (at >= 0) {
     const s = seats(ids.length)[at]
     return { x: s.x, y: 1.15, z: s.z }
   }
-  if (who === 'crew-lead' || who === 'chair') return { x: CHAIR_SEAT.x, y: 1.15, z: CHAIR_SEAT.z }
   return { x: BOARD.x, y: BOARD.y, z: BOARD.z }
+}
+
+const esc = (t) => String(t).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c])
+
+/** Words broken into lines of about `n` characters, at most `max` lines, the last cut with an ellipsis. */
+export function lines(text, n, max) {
+  const out = []
+  let line = ''
+  for (const w of String(text || '').split(/\s+/).filter(Boolean)) {
+    if (line && (line + ' ' + w).length > n) {
+      out.push(line)
+      line = w
+    } else line = line ? `${line} ${w}` : w
+  }
+  if (line) out.push(line)
+  if (out.length > max) {
+    out.length = max
+    out[max - 1] = `${out[max - 1].slice(0, n - 1)}…`
+  }
+  return out
+}
+
+const STATE_WORDS = { draft: 'DRAFT', issue: 'ISSUE', waiting: 'ON PROPOSALS' }
+const stateWords = (x) => (x.issue ? `ISSUE #${x.issue}${x.earlier ? ' · BEFORE' : ''}` : STATE_WORDS[x.state] || '')
+
+/**
+ * The Stories tab as a drawing, for the room's board: up to six stories as cards, each
+ * with its state, why, checklist size and boards. The flat screen shows them as cards of
+ * its own; this is the same, painted.
+ */
+export function storiesSvg(stories, { wrapped = false } = {}) {
+  const items = (stories || []).slice(0, 6)
+  const cols = items.length <= 2 ? items.length || 1 : 3
+  const rows = Math.ceil(items.length / cols) || 1
+  const W = 1600
+  const H = 900
+  const gap = 28
+  const top = 96
+  const cw = (W - gap * (cols + 1)) / cols
+  const ch = (H - top - gap * (rows + 1)) / rows
+  const per = Math.floor(cw / 13) // characters to a line at the card's text size
+  const cards = items.map((x, i) => {
+    const cx = gap + (i % cols) * (cw + gap)
+    const cy = top + gap + Math.floor(i / cols) * (ch + gap)
+    const title = lines(x.title, Math.floor(cw / 17), 2)
+    const why = lines(x.why, per, Math.max(1, Math.floor((ch - 86 - title.length * 36 - 14 - 84) / 30))) // room left above the two footer lines
+    const tone = x.state === 'issue' ? '#7CE0A8' : x.state === 'waiting' ? '#FFB454' : '#8FA3C2'
+    const t = (y, s, size, fill, weight = 400) => `<text x="${cx + 24}" y="${cy + y}" font-size="${size}" fill="${fill}" font-weight="${weight}">${esc(s)}</text>`
+    return [
+      `<rect x="${cx}" y="${cy}" width="${cw}" height="${ch}" rx="18" fill="#0C1422" stroke="${tone}" stroke-width="3"/>`,
+      t(44, `${i + 1} · ${stateWords(x)}${x.added ? ' · ADDED BY THE CHAIR' : ''}`, 20, tone, 700),
+      ...title.map((l, j) => t(86 + j * 36, l, 30, '#E6EDF7', 700)),
+      ...why.map((l, j) => t(86 + title.length * 36 + 14 + j * 30, l, 22, '#B8C4D9')),
+      t(ch - 56, `${x.criteria?.length || 0} checks · ${x.decisions?.length || 0} decisions`, 20, '#8FA3C2'),
+      t(ch - 24, lines(x.boards?.length ? `Boards: ${x.boards.join(', ')}` : 'Boards: all of them', Math.floor(cw / 11), 1)[0], 20, '#B49CFF')
+    ].join('')
+  })
+  const more = (stories || []).length - items.length
+  const head = wrapped ? 'The stories, now GitHub issues (not queued)' : 'The stories, drafted: they become issues when you wrap up'
+  return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${W} ${H}" width="${W}" height="${H}"><style>text{font-family:Segoe UI,Arial,sans-serif}</style><rect width="${W}" height="${H}" fill="#0B1220"/><text x="${gap}" y="60" font-size="34" font-weight="700" fill="#E6EDF7">${esc(head)}</text>${more > 0 ? `<text x="${W - gap}" y="60" font-size="24" fill="#8FA3C2" text-anchor="end">and ${more} more on the screen</text>` : ''}${cards.join('')}${items.length ? '' : `<text x="${gap}" y="200" font-size="30" fill="#8FA3C2">No stories yet.</text>`}</svg>`
 }

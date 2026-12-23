@@ -13,8 +13,18 @@ writeFileSync(path.join(home, 'repos.json'), JSON.stringify([{ name: 'me/dojo', 
 
 const holo = await import('../src/holodeck.mjs')
 const { board } = await import('../src/crew.mjs')
-const { proposalBody, proposals } = await import('../src/knowledge.mjs')
-const { _useModel, boardAction, cleanMember, endSession, findPast, hearHolo, holoState, panel, pastSessions, removeMember, resumeSession, saveMember, startSession, viewPast } = holo
+const { proposalBody, proposals, updateProposal } = await import('../src/knowledge.mjs')
+
+// A stand-in for approving on GitHub: issue numbers count up, and a title in refuse is refused.
+let issueNo = 0
+let refuse = []
+holo.useApprover(async (repo, id) => {
+  const p = proposals(repo).find((x) => x.id === id)
+  if (refuse.includes(p.title)) throw new Error('GitHub said no.')
+  issueNo += 1
+  return updateProposal(repo, id, { status: 'approved', issue: issueNo, url: `https://github.com/me/dojo/issues/${issueNo}`, queued: false })
+})
+const { _useModel, boardAction, cleanMember, endSession, findPast, hearHolo, holoState, panel, pastSessions, removeMember, resumeSession, saveMember, setRoom, startSession, viewPast } = holo
 
 // A stand-in for the models: it answers by the shape asked for, and keeps a log.
 const calls = []
@@ -74,6 +84,9 @@ test('a session opens with the architect and product lead, and the first board g
   calls.length = 0
   const s = startSession({ repo: 'me/dojo', topic: 'signup alerts' })
   assert.equal(s.topic, 'signup alerts')
+  // By default everyone on the panel is in the room, and the product lead chairs.
+  assert.deepEqual(s.room, ['architect', 'systems-engineer', 'senior-engineer', 'designer', 'product-lead'])
+  assert.equal(s.chair, 'product-lead')
   const done = await settled()
   assert.deepEqual(done.messages.filter((m) => !m.board).map((m) => m.from), ['architect', 'product-lead'])
   assert.equal(done.boards.length, 1)
@@ -83,6 +96,8 @@ test('a session opens with the architect and product lead, and the first board g
   // The architect may read the code; the product lead may not.
   assert.match(calls.find((c) => c.who === 'Architect').prompt, /You may read the code/)
   assert.match(calls.find((c) => c.who === 'Product lead').prompt, /You do not read the code/)
+  assert.match(calls.find((c) => c.who === 'Product lead').prompt, /You chair this session/)
+  assert.match(calls.find((c) => c.who === 'Architect').prompt, /Ruth chairs this session/)
 })
 
 test('the picker chooses who answers; someone named answers without it', async () => {
@@ -145,6 +160,59 @@ test('a new drawing waits for a yes; versions can be gone back over', async () =
   assert.equal(holoState().session.boards[0].versions, 3)
 })
 
+test('who is in the room and who chairs can change, by voice or from the page; only the room answers', async () => {
+  await hearHolo('Theo can go')
+  let s = holoState().session
+  assert.ok(!s.room.includes('senior-engineer'))
+  assert.match(s.messages.at(-1).text, /^In the room: Iris, Max, Juno, Ruth\. Ruth chairs\./)
+  assert.equal(s.messages.at(-1).from, 'computer')
+
+  await hearHolo('Computer, make Iris chair.')
+  assert.equal(holoState().session.chair, 'architect')
+  await hearHolo('Bring Theo back in')
+  s = holoState().session
+  assert.ok(s.room.includes('senior-engineer'))
+  assert.equal(s.chair, 'architect')
+
+  // A smaller team: the picker is not asked when one person is in the room, and the one sent out does not speak.
+  setRoom({ room: ['designer'] })
+  assert.equal(holoState().session.chair, 'designer', 'the chair left the room, so the one in it chairs')
+  calls.length = 0
+  await hearHolo('What should the error look like?')
+  s = await settled()
+  assert.equal(s.messages.at(-1).from, 'designer')
+  assert.ok(!calls.some((c) => c.who === 'The picker'))
+  assert.throws(() => setRoom({ room: [] }), /at least one/)
+  assert.equal((await hearHolo('Juno can go')).said, 'Juno is the only one in the room.')
+
+  // Back to the whole panel, the product lead in the chair, for the tests that follow.
+  setRoom({ room: ['architect', 'systems-engineer', 'senior-engineer', 'designer', 'product-lead'], chair: 'product-lead' })
+})
+
+test('the chair drafts the stories onto the board when asked, and shows them again unchanged', async () => {
+  calls.length = 0
+  const out = await hearHolo('Show the stories')
+  assert.match(out.said, /Ruth is drafting the stories/)
+  let s = await settled()
+  assert.equal(s.shown, 'stories')
+  assert.deepEqual(s.stories.items.map((x) => [x.title, x.state, x.added]), [
+    ['Queue signup alerts', 'draft', false],
+    ['Rebuild the alert sender around the queue', 'draft', true]
+  ])
+  assert.deepEqual(s.stories.items[0].boards, ['System overview', 'Data model'])
+  assert.equal(s.messages.at(-1).from, 'product-lead')
+  assert.match(s.messages.at(-1).text, /The stories are on the board: 2/)
+  assert.match(calls.find((c) => c.kind.startsWith('decisions')).prompt, /that rebuild is always its own story/)
+  assert.deepEqual(proposals('me/dojo'), [], 'a draft files nothing')
+
+  // Nothing said since: shown again, not drafted again.
+  calls.length = 0
+  boardAction({ action: 'show', board: s.boards[0].id })
+  await hearHolo("Let's see the stories")
+  assert.equal(holoState().session.shown, 'stories')
+  assert.equal(calls.length, 0)
+})
+
 test('something meant for the ship is passed back to it, and left out of the session', async () => {
   pickShip = true
   const before = holoState().session.messages.length
@@ -154,11 +222,13 @@ test('something meant for the ship is passed back to it, and left out of the ses
   pickShip = false
 })
 
-test('wrapping up writes the note, adds the stories as proposals, and tells the heads', async () => {
+test('wrapping up writes the note, makes the stories issues (not queued), and tells the heads', async () => {
   needData = true
+  refuse = ['Rebuild the alert sender around the queue']
   await hearHolo('guess we can wrap up.')
   const s = await settled()
   needData = false
+  refuse = []
   assert.ok(s.wrap)
   assert.ok(existsSync(s.wrap.file))
   const note = readFileSync(s.wrap.file, 'utf8')
@@ -173,14 +243,34 @@ test('wrapping up writes the note, adds the stories as proposals, and tells the 
       ['Rebuild the alert sender around the queue', 'holodeck']
     ]
   )
-  assert.ok(board().some((n) => n.from === 'setup-doctor' && /alerts queue/.test(n.says)))
+  // The heads are told on the crew board, quietly: nothing of theirs is read aloud in the room.
+  const note_ = board().find((n) => n.from === 'setup-doctor' && /alerts queue/.test(n.says))
+  assert.ok(note_)
+  assert.equal(note_.quiet, true)
 
   // The design stores data and nobody drew it: the wrap-up drew the data model first, under the title asked for.
   assert.deepEqual(s.boards.map((b) => b.title), ['System overview', 'Data model'])
-  assert.match(s.messages.at(-1).text, /2 stories are waiting/)
-  assert.match(s.messages.at(-1).text, /I added "Rebuild the alert sender around the queue"/)
-  assert.match(s.messages.at(-1).text, /data model is on the board/)
-  assert.match(calls.find((c) => c.who === 'The chair' && c.kind.startsWith('summary')).prompt, /that rebuild is its own story/)
+  // The chair says what was filed, from what was done; the computer says the note is saved.
+  const [said, saved] = s.messages.slice(-2)
+  assert.equal(said.from, 'product-lead')
+  // Written up is approved: the story became an issue at once, not queued; the one GitHub refused waits on the Proposals.
+  assert.match(said.text, /1 story is now an issue on dojo: #1, with the boards they need\. They are not queued/)
+  assert.match(said.text, /"Rebuild the alert sender around the queue" stayed on the Proposals: GitHub said no\./)
+  assert.deepEqual(proposals('me/dojo').map((p) => [p.status, p.issue || null, p.queued ?? null]), [
+    ['approved', 1, false],
+    ['open', null, null]
+  ])
+  assert.match(said.text, /I added "Rebuild the alert sender around the queue"/)
+  assert.match(said.text, /data model is on the board/)
+  assert.deepEqual([saved.from, saved.text], ['computer', 'The design note is saved. The stories are on the Stories tab.'])
+  const wrapCall = calls.find((c) => c.kind.startsWith('summary'))
+  assert.equal(wrapCall.who, 'Product lead')
+  assert.match(wrapCall.prompt, /that rebuild is always its own story/)
+  assert.match(wrapCall.prompt, /The stories as last drafted on the board/)
+  assert.deepEqual(s.stories.items.map((x) => [x.title, x.state, x.issue, x.added]), [
+    ['Queue signup alerts', 'issue', 1, false],
+    ['Rebuild the alert sender around the queue', 'waiting', null, true]
+  ])
   assert.match(note, /_Added by the chair to cover a decision._/)
   assert.match(note, /alerts\(id, user_id, sent_at\)/)
 
@@ -197,23 +287,35 @@ test('wrapping up writes the note, adds the stories as proposals, and tells the 
   assert.match(body, /### Data model\n\nalerts\(id/)
   assert.match(body, /<details><summary>Drawing source: System overview \(HTML and SVG\)<\/summary>\n\n```html\n<svg>/)
 
-  // Wrapping up again: the chair is told what is already filed, and a reworded copy is not added twice.
-  // Stories filed before get the design too: attached again, to the boards named now.
+  // Wrapping up again: the chair is told what is already filed (read from the Proposals, so even
+  // a record of the earlier wrap-up being lost does not matter), and a reworded copy is not added twice.
+  // The one still waiting gets the design as named now, and becomes an issue after the new one.
   calls.length = 0
   wrapStories = [
     { title: 'Send signup alerts through a queue', why: 'Signups should not wait on email.', criteria: ['Signup returns first.'] },
     { title: 'Retry failed alert emails', why: 'A provider outage should not lose alerts.', criteria: ['A failed email is retried.'], boards: ['Data model'] }
   ]
-  attach = [{ title: 'Queue signup alerts', decisions: ['Alerts go through a queue.'], boards: ['Data model'] }]
+  attach = [{ title: 'Rebuild the alert sender around the queue', decisions: ['Alerts go through a queue.'], boards: ['Data model'] }]
+  holo.session().filed = []
+  holo.session().wrap = null
   await hearHolo('ok wrap it up again')
   const again = await settled()
   attach = []
-  assert.match(calls.find((c) => c.who === 'The chair' && c.kind.startsWith('summary')).prompt, /already on the Proposals: "Queue signup alerts"/)
+  assert.match(calls.find((c) => c.kind.startsWith('summary')).prompt, /already on the Proposals: "Queue signup alerts"; "Rebuild the alert sender around the queue"/)
   assert.ok(!calls.some((c) => c.kind.startsWith('needed')), 'a data model is on the board, so it is not asked for again')
   assert.deepEqual(proposals('me/dojo').map((p) => p.title), ['Queue signup alerts', 'Rebuild the alert sender around the queue', 'Retry failed alert emails'])
   assert.deepEqual(again.wrap.stories, ['Retry failed alert emails'])
-  assert.deepEqual(proposals('me/dojo')[0].design.boards.map((b) => b.title), ['Data model'])
-  assert.match(again.messages.at(-1).text, /attached to the 1 story filed before/)
+  // An issue keeps the design it was made with; the waiting one took the new one, then went to GitHub.
+  assert.equal(proposals('me/dojo')[0].design.boards.length, 2)
+  assert.deepEqual(proposals('me/dojo')[1].design.boards.map((b) => b.title), ['Data model'])
+  assert.match(again.messages.at(-2).text, /2 stories are now issues on dojo: #2, #3/)
+  assert.match(again.messages.at(-2).text, /design went with the 1 story filed before/)
+  assert.deepEqual(again.stories.items.map((x) => [x.title, x.issue, x.earlier]), [
+    ['Retry failed alert emails', 2, false],
+    ['Rebuild the alert sender around the queue', 3, false],
+    ['Queue signup alerts', 1, true]
+  ])
+  assert.ok(proposals('me/dojo').every((p) => p.status === 'approved' && p.queued === false))
 })
 
 test('ending a session keeps it among the past ones', async () => {
@@ -249,6 +351,8 @@ test('a resumed session carries on where it stopped, and keeps one file when it 
   assert.equal(s.id, id)
   assert.equal(s.boards[0].versions, 3)
   assert.match(s.messages.at(-1).text, /^Resuming "signup alerts"/)
+  assert.equal(s.messages.at(-1).from, 'computer')
+  assert.equal(s.chair, 'product-lead')
   assert.deepEqual(holoState().past.map((p) => p.id), [], 'the open session is not listed as past')
 
   calls.length = 0

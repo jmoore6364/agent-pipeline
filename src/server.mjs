@@ -24,7 +24,7 @@ import { autoMergeTick, holdMerge, mergeSoon, plannedMerge, reasonText } from '.
 import { baseFix, fixPrompt, startBaseFix } from './basefix.mjs'
 import { chatAgent, chatOf, clearStaleRun, closeNote, crewSummary, crewTick, decidePending, deleteAgent, eventsBetween, getAgent, listAgents, observe, onCrewEvent, postNote, runAgent, saveAgent, seedCrew } from './crew.mjs'
 import { STATIONS, askOfficer, checksOf, commsState, echoOf, hear, quickMatch, readComms, shipPicture, stripWake } from './command.mjs'
-import { NOTES_DIR, boardAction, endSession, findPast, hearHolo, holoState, removeMember, resetPanel, resumeSession, saveMember, session as holoSession, startSession, viewPast } from './holodeck.mjs'
+import { NOTES_DIR, boardAction, endSession, findPast, hearHolo, holoState, removeMember, resetPanel, resumeSession, saveMember, session as holoSession, setRoom, startSession, useApprover, viewPast } from './holodeck.mjs'
 import { cleanSpeech, quietNow, speechSettings, stopEars, synthesize, transcribe, voiceFor, voiceList, voiceStatus, wakeOf, warmEars } from './voice.mjs'
 import { discordStatus, forgetToken, openThread, refreshCommands, saveToken, say, sendTest, sendTo, startDiscord, startPairing, stopDiscord } from './discord.mjs'
 import { answerMessage, chatOpening, costText, lookCap, guessRepo, lookById, lookByThread, lookRunning, lookToProposal, lookToStory, newLook, runLook, setLook } from './look.mjs'
@@ -412,6 +412,9 @@ async function queueIssue(repo, number, queued) {
  * Approve: the proposal becomes a GitHub issue in the owner's name, written so
  * the pipeline can run it, and is queued too when asked.
  */
+// A Holodeck wrap-up approves the stories it writes up: issues in your name, not queued.
+useApprover((repoName, id) => approveProposal(findRepo(repoName), id, false))
+
 async function approveProposal(repo, id, queue) {
   const proposal = proposals(repo.name).find((p) => p.id === id)
   if (!proposal) throw new Error('That proposal is gone.')
@@ -1738,7 +1741,9 @@ async function handle(method, url, body) {
     case 'POST /api/command':
       return command(String(body.text || ''))
     case 'POST /api/holodeck/start':
-      return startSession({ repo: findRepo(body.repo).name, topic: body.topic }, { changed: pushState })
+      return startSession({ repo: findRepo(body.repo).name, topic: body.topic, room: body.room, chair: body.chair }, { changed: pushState })
+    case 'POST /api/holodeck/room':
+      return setRoom({ room: body.room, chair: body.chair }, { changed: pushState })
     case 'POST /api/holodeck/say':
       return hearHolo(String(body.text || ''), { changed: pushState })
     case 'POST /api/holodeck/board':
