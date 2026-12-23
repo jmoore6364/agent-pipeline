@@ -542,8 +542,15 @@ function StoriesBoard({ s, act }) {
       <p className="m-0 mb-[0.8vw] text-[1vw] text-dim">
         {s.stories?.wrapped
           ? `Written up and approved at the wrap-up: GitHub issues on ${short(s.repo)}, not queued. Queue them when you want the pipeline to start.`
-          : 'A draft: nothing is filed until you wrap up, when each story becomes a GitHub issue. Say what to change, then "show the stories" again.'}
+          : 'A draft: nothing is filed until you wrap up, when each story becomes a GitHub issue, and two or more get an epic over them. Say what to change, then "show the stories" again.'}
       </p>
+      {s.stories?.epic && (
+        <a href={s.stories.epic.url} target="_blank" rel="noreferrer" className="mb-[0.8vw] flex items-baseline gap-[0.6vw] rounded-[0.8vw_0.2vw] border border-violet bg-panel px-[0.8vw] py-[0.5vw] text-violet no-underline">
+          <span className="font-mono text-[0.9vw]">EPIC #{s.stories.epic.issue}</span>
+          <span className="text-[1.1vw] font-bold text-text">{s.stories.epic.title}</span>
+          <span className="ml-auto text-[0.85vw] text-dim">{s.stories.epic.stories} stories, in build order · queue it to build them in turn</span>
+        </a>
+      )}
       <ol className="m-0 grid list-none grid-cols-[repeat(auto-fill,minmax(24vw,1fr))] gap-[0.8vw] p-0">
         {items.map((x, i) => (
           <li key={x.title} className="flex flex-col gap-[0.4vw] rounded-[0.8vw_0.2vw] border border-line bg-panel p-[0.8vw]">

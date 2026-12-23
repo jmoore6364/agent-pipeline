@@ -24,7 +24,7 @@ import { autoMergeTick, holdMerge, mergeSoon, plannedMerge, reasonText } from '.
 import { baseFix, fixPrompt, startBaseFix } from './basefix.mjs'
 import { chatAgent, chatOf, clearStaleRun, closeNote, crewSummary, crewTick, decidePending, deleteAgent, eventsBetween, getAgent, listAgents, observe, onCrewEvent, postNote, runAgent, saveAgent, seedCrew } from './crew.mjs'
 import { STATIONS, askOfficer, checksOf, commsState, echoOf, hear, quickMatch, readComms, shipPicture, stripWake } from './command.mjs'
-import { NOTES_DIR, boardAction, endSession, findPast, hearHolo, holoState, removeMember, resetPanel, resumeSession, saveMember, session as holoSession, setRoom, startSession, useApprover, viewPast } from './holodeck.mjs'
+import { NOTES_DIR, boardAction, endSession, findPast, hearHolo, holoState, removeMember, resetPanel, resumeSession, saveMember, session as holoSession, setRoom, startSession, useApprover, useEpic, viewPast } from './holodeck.mjs'
 import { cleanSpeech, quietNow, speechSettings, stopEars, synthesize, transcribe, voiceFor, voiceList, voiceStatus, wakeOf, warmEars } from './voice.mjs'
 import { discordStatus, forgetToken, openThread, refreshCommands, saveToken, say, sendTest, sendTo, startDiscord, startPairing, stopDiscord } from './discord.mjs'
 import { answerMessage, chatOpening, costText, lookCap, guessRepo, lookById, lookByThread, lookRunning, lookToProposal, lookToStory, newLook, runLook, setLook } from './look.mjs'
@@ -414,6 +414,42 @@ async function queueIssue(repo, number, queued) {
  */
 // A Holodeck wrap-up approves the stories it writes up: issues in your name, not queued.
 useApprover((repoName, id) => approveProposal(findRepo(repoName), id, false))
+useEpic((repoName, epic) => makeEpic(findRepo(repoName), epic))
+
+/**
+ * Makes a Holodeck session's epic, or updates the one made before: an issue in your name,
+ * not queued, whose task list names its stories in build order. They are linked as GitHub
+ * sub-issues too, for GitHub's progress bar; the task list is what the pipeline reads, so a
+ * link GitHub refuses (one already there, say) changes nothing.
+ */
+async function makeEpic(repo, { number, title, body, issues = [] }) {
+  const why = (error) => new Error(`GitHub said: ${String(error.message).split('\n').map((l) => l.trim()).filter(Boolean).at(-1) || 'no answer'}`)
+  let url
+  try {
+    if (number) {
+      await ghAsync(repo.path, ['issue', 'edit', String(number), '--title', title, '--body-file', '-'], { input: body })
+      url = `https://github.com/${repo.name}/issues/${number}`
+    } else {
+      const create = (labels) => ghAsync(repo.path, ['issue', 'create', '--title', title, '--body-file', '-', ...labels.flatMap((l) => ['--label', l])], { input: body })
+      try {
+        url = await create(['epic'])
+      } catch {
+        url = await create([]) // the repo has no "epic" label
+      }
+      number = Number(url.match(/\/issues\/(\d+)/)?.[1]) || null
+    }
+  } catch (error) {
+    throw why(error)
+  }
+  for (const n of issues) {
+    try {
+      const sid = await ghAsync(repo.path, ['api', `repos/${repo.name}/issues/${n}`, '-q', '.id'])
+      await ghAsync(repo.path, ['api', '-X', 'POST', `repos/${repo.name}/issues/${number}/sub_issues`, '-F', `sub_issue_id=${sid}`])
+    } catch {}
+  }
+  forget(repo)
+  return { issue: number, url }
+}
 
 async function approveProposal(repo, id, queue) {
   const proposal = proposals(repo.name).find((p) => p.id === id)
