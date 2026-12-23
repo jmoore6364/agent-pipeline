@@ -566,6 +566,10 @@ export function epicBody({ topic, summary, decisions = [], boards = [], issues =
 
 // ---------------------------------------------------------------- running a model
 
+// What one answer may cost at most, in dollars: a spoken line is small; the chair's draft and
+// write-up read every board's drawing and the whole conversation, and write a lot back.
+export const BUDGET = { draft: 3, wrap: 6 }
+
 /** Runs one specialist (or the chair, or the picker) and returns its structured answer. */
 async function ask({ model, prompt, schema, cwd, reads, budget = 1, who }) {
   let release = null
@@ -582,6 +586,7 @@ async function ask({ model, prompt, schema, cwd, reads, budget = 1, who }) {
       throw new Error(`${who} returned nothing: ${result.out.trim().split('\n').slice(-2).join(' ')}`)
     }
     record(parsed.total_cost_usd || 0)
+    if (parsed.subtype === 'error_max_budget_usd') throw new Error(`${who} ran past the $${budget} allowed for one answer, so nothing came of it. Try again; a long session's write-up costs the most.`)
     if (parsed.is_error || !parsed.structured_output) throw new Error(`${who} could not answer: ${String(parsed.result || parsed.subtype).slice(0, 200)}`)
     return parsed.structured_output
   } finally {
@@ -990,6 +995,7 @@ async function draftStories(hooks = {}) {
       who: chair.name,
       model: chairModel(),
       schema: DRAFT_SCHEMA,
+      budget: BUDGET.draft,
       prompt: `You are ${label(chair)}, chairing a design session in the ship's Holodeck on ${short(S.repo)} about "${S.topic}". The captain asked to see the stories as they stand: draft them, to be shown on the board. Nothing is filed yet.
 
 Boards drawn: ${S.boards.map((b) => `"${b.title}" (${b.versions[b.at].why})`).join('; ') || 'none'}.
@@ -1057,6 +1063,7 @@ async function wrapUp(hooks = {}) {
       who: chair.name,
       model,
       schema: WRAP_SCHEMA,
+      budget: BUDGET.wrap,
       prompt: `You are ${label(chair)}, and you chaired a design session in the ship's Holodeck on ${short(S.repo)} about "${S.topic}". Sum it up for the captain.
 
 The people in the room and the heads they work under: ${members.map((m) => `${label(m)} (${HEADS[m.head]}, head id ${m.head})`).join('; ')}.

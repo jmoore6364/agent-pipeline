@@ -43,8 +43,8 @@ let wrapStories = [
 ]
 let attach = []
 let buildOrder = []
-_useModel(async ({ who, schema, prompt }) => {
-  calls.push({ who, kind: Object.keys(schema.properties).join(','), prompt })
+_useModel(async ({ who, schema, prompt, budget }) => {
+  calls.push({ who, kind: Object.keys(schema.properties).join(','), prompt, budget })
   if (schema.properties.ship) return { speakers: pickWho, ship: pickShip }
   if (schema.properties.say) return { say: `${who} has a view.`, draw_board: who === 'Architect' ? 'System overview' : '', draw_change: 'the parts' }
   if (schema.properties.needed) return { needed: needData, title: 'Data model', change: 'the alerts table' }
@@ -212,6 +212,7 @@ test('the chair drafts the stories onto the board when asked, and shows them aga
   assert.equal(s.messages.at(-1).from, 'product-lead')
   assert.match(s.messages.at(-1).text, /The stories are on the board: 2/)
   assert.match(calls.find((c) => c.kind.startsWith('decisions')).prompt, /that rebuild is always its own story/)
+  assert.equal(calls.find((c) => c.kind.startsWith('decisions')).budget, holo.BUDGET.draft)
   assert.deepEqual(proposals('me/dojo'), [], 'a draft files nothing')
 
   // Nothing said since: shown again, not drafted again.
@@ -274,6 +275,9 @@ test('wrapping up writes the note, makes the stories issues (not queued), and te
   assert.deepEqual([saved.from, saved.text], ['computer', 'The design note is saved. The stories are on the Stories tab.'])
   const wrapCall = calls.find((c) => c.kind.startsWith('summary'))
   assert.equal(wrapCall.who, 'Product lead')
+  // The write-up reads everything and writes a lot, so it may cost more than a spoken line.
+  assert.equal(wrapCall.budget, holo.BUDGET.wrap)
+  assert.ok(holo.BUDGET.wrap > 1)
   assert.match(wrapCall.prompt, /that rebuild is always its own story/)
   assert.match(wrapCall.prompt, /The stories as last drafted on the board/)
   assert.deepEqual(s.stories.items.map((x) => [x.title, x.state, x.issue, x.added]), [
