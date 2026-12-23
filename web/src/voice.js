@@ -162,6 +162,16 @@ const notify = (on) => listeners.forEach((fn) => fn(on))
 const voices = new Set()
 const nowSpeaking = (who) => voices.forEach((fn) => fn(who))
 
+// Where clips go instead of straight out: the Holodeck room sends each from its speaker's seat.
+let router = null
+/** fn(audio, who) takes each clip before it plays; returns a function that stops it. */
+export function routeVoice(fn) {
+  router = fn
+  return () => {
+    if (router === fn) router = null
+  }
+}
+
 /** Calls fn(who) as each clip starts, and fn(null) when the ship falls quiet. */
 export function onSpeaker(fn) {
   voices.add(fn)
@@ -279,8 +289,9 @@ async function playNext() {
     current.audio = new Audio(current.url)
     current.audio.onended = done
     current.audio.onerror = done
+    const routed = router?.(current.audio, who)
     const sink = speakerId()
-    if (sink && current.audio.setSinkId) await current.audio.setSinkId(sink).catch(() => setSpeakerId(''))
+    if (!routed && sink && current.audio.setSinkId) await current.audio.setSinkId(sink).catch(() => setSpeakerId(''))
     await current.audio.play()
     nowSpeaking(who)
     problems.forEach((fn) => fn(null))

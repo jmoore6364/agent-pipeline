@@ -415,6 +415,13 @@ function VoiceBar({ voice, crew, fail, go, replyAt, waiting = false, keepTalking
     [open, listening, fail]
   )
 
+  // A VR controller's trigger or grip holds the microphone open, as Hold to talk does.
+  useEffect(() => {
+    const on = (e) => talk(Boolean(e.detail))
+    addEventListener('ship-talk', on)
+    return () => removeEventListener('ship-talk', on)
+  }, [talk])
+
   // Hold ` anywhere (but in a text box) to talk. On the big screen also B and ".", which are the
   // "black screen" button of most presenter clickers.
   useEffect(() => {

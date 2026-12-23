@@ -1,0 +1,51 @@
+// The Holodeck room's layout and surfaces: no browser or three.js needed.
+import assert from 'node:assert/strict'
+import test from 'node:test'
+import { BOARD, TABLE, captionOf, seats, svgOf, voiceSpot } from '../web/src/vr/layout.js'
+
+test('the panel sits around the table, half each side, none in front of the board or on you', () => {
+  for (const n of [1, 2, 5, 8]) {
+    const s = seats(n)
+    assert.equal(s.length, n)
+    assert.equal(s.filter((p) => p.x < 0).length, Math.ceil(n / 2))
+    for (const p of s) {
+      assert.ok(Math.hypot(p.x, p.z) > 0.6, 'not on top of you')
+      assert.ok(p.z > BOARD.z + 0.5, 'not in front of the board')
+      assert.ok(Math.hypot((p.x - TABLE.x) / TABLE.rx, (p.z - TABLE.z) / TABLE.rz) > 1, 'outside the table')
+    }
+  }
+  // The first on each side is the nearest you.
+  const s = seats(5)
+  assert.ok(s[0].z > s[2].z)
+  assert.ok(s[3].z > s[4].z)
+})
+
+test('a board becomes one SVG with its styles inside, sized for the wall', () => {
+  const html = '<!doctype html><html><head><style>.t{fill:#5CD6FF}</style></head><body><svg viewBox="0 0 1600 900" width="100%" height="100%"><text class="t">Orders</text></svg></body></html>'
+  const svg = svgOf(html, 2048, 1152)
+  assert.match(svg, /^<svg width="2048" height="1152" xmlns="http:\/\/www.w3.org\/2000\/svg" viewBox="0 0 1600 900">/)
+  assert.match(svg, /<style>\.t\{fill:#5CD6FF\}<\/style><text class="t">Orders<\/text><\/svg>$/)
+  assert.equal(svgOf('<html><body><p>No drawing</p></body></html>'), null)
+  assert.equal(svgOf(''), null)
+})
+
+test('the caption follows who is speaking, else the last thing said', () => {
+  const names = { you: 'You', chair: 'Crew lead', architect: 'Iris', designer: 'Juno' }
+  const messages = [
+    { from: 'architect', text: 'One queue.' },
+    { from: 'designer', text: 'What does the shopper see?' },
+    { from: 'you', text: 'Iris, why one?' },
+    { from: 'chair', text: 'Here is the note.' }
+  ]
+  assert.deepEqual(captionOf(messages, 'designer', names), { who: 'Juno', text: 'What does the shopper see?', you: false })
+  assert.deepEqual(captionOf(messages, 'crew-lead', names), { who: 'Crew lead', text: 'Here is the note.', you: false })
+  assert.equal(captionOf(messages.slice(0, 3), null, names).you, true)
+  assert.equal(captionOf([], null, names).text, 'The panel is listening.')
+})
+
+test('voices come from their seats, the chair beside you, the ship from the board', () => {
+  const ids = ['architect', 'designer']
+  assert.equal(voiceSpot('architect', ids).x, seats(2)[0].x)
+  assert.ok(voiceSpot('crew-lead', ids).x > 0)
+  assert.equal(voiceSpot('ship', ids).z, BOARD.z)
+})

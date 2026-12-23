@@ -44,6 +44,11 @@ export const COMMANDS = {
     view: () => ({ screen: 'holodeck' }),
     said: (a, ship, done) => `Resuming "${done?.topic}". The panel is back.`
   },
+  'holodeck-vr': {
+    help: 'Go into VR in the Holodeck (the captain still presses Enter VR: the browser opens a headset only on a press), or come out of it back to the flat screen: { leave?: boolean }',
+    view: (a) => ({ screen: 'holodeck', vr: a.leave ? 'leave' : 'enter' }),
+    said: (a) => (a.leave ? 'Leaving VR. The Holodeck is on the flat screen.' : 'Press Enter VR to go in.')
+  },
   'holodeck-end': {
     help: 'End the Holodeck session that is open; it is kept among the past ones: {}',
     call: () => ['/api/holodeck/end', {}],
@@ -187,6 +192,10 @@ export function quickMatch(text, repos) {
     const repo = repoByWord(m[1], repos)
     if (repo) return { id: 'open', args: { screen: 'system', repo: repo.name } }
   }
+  // VR in the Holodeck: "enter VR", "leave virtual reality". Whisper writes VR as "VR", "V.R." or "vr".
+  const vr = t.replace(/\bv\.? ?r\b\.?/g, 'vr').replace(/virtual reality/g, 'vr')
+  if (/^(?:enter|go into|go in to|start|open|switch to|put me in)(?: the)? vr(?: mode)?$|^vr(?: mode)? on$/.test(vr)) return { id: 'holodeck-vr', args: {} }
+  if (/^(?:leave|exit|quit|close|end|get out of|stop|switch off|take me out of)(?: the)? vr(?: mode)?$|^vr(?: mode)? off$|^(?:back to |switch to )?(?:the )?flat(?: screen| view)?$/.test(vr)) return { id: 'holodeck-vr', args: { leave: true } }
   // A past Holodeck session: "open the last Holodeck session on coin-op", "resume the launcher session".
   if (/\bsession$|\bsession (?:on|for|in|about)\b/.test(t) && (m = /^(open|show|resume|continue|pick up|reopen)(?: the| my)? (.*?)\s*session(?: (?:on|for|in) ([a-z0-9 -]+?))?(?:(?:,| about)\s*(.+))?$/.exec(t))) {
     const words = m[2].replace(/\b(last|latest|previous|past|holodeck|holo deck|design)\b/g, '').trim()
@@ -299,7 +308,7 @@ function check(cmd, ship) {
  */
 async function execute(cmd, ship, dispatch) {
   const spec = COMMANDS[cmd.id]
-  if (spec.view && !spec.call) return { said: '', view: spec.view(cmd.args) }
+  if (spec.view && !spec.call) return { said: spec.said ? spec.said(cmd.args) : '', view: spec.view(cmd.args) }
   const [route, body] = spec.call(cmd.args)
   const done = await dispatch(route, body)
   return { said: spec.said(cmd.args, ship, done), ...(spec.view ? { view: spec.view(cmd.args) } : {}) }
