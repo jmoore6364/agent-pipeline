@@ -37,11 +37,12 @@ const loadRoom = () => (roomModule ||= import('../vr/room.js'))
  * is only a view: the session, the flat screen and comms carry on as they are, and
  * leaving puts you back on the flat screen where you were.
  */
-function useSpace({ s, members, face, names, speaker, chairAgent, fail }) {
+function useSpace({ s, members, face, names, speaker, fail }) {
   const [mode, setMode] = useState('flat') // flat | preview | vr
   const [xrOk, setXrOk] = useState(false)
   const [mod, setMod] = useState(null)
   const [prompt, setPrompt] = useState(false) // "Computer, enter VR": the browser still needs a press
+  const [near, setNear] = useState(false) // standing at the board, in the 3D view
   const host = useRef(null)
   const facesEl = useRef(null)
   const room = useRef(null)
@@ -63,8 +64,7 @@ function useSpace({ s, members, face, names, speaker, chairAgent, fail }) {
     }
     return {
       s,
-      members: members.map((m) => ({ id: m.id, name: m.call || m.name, role: m.call ? `${m.name} · ${m.station}` : m.station, face: svg(m.id) })),
-      chair: { name: names.chair, face: svg('crew-lead') },
+      members: members.map((m) => ({ id: m.id, name: m.call || m.name, role: `${m.id === s.chair ? 'Chair · ' : ''}${m.call ? m.name : m.station}`, face: svg(m.id) })),
       speaker,
       names
     }
@@ -76,7 +76,8 @@ function useSpace({ s, members, face, names, speaker, chairAgent, fail }) {
     room.current = module.createRoom(host.current, {
       act: (body) => post('holodeck/board', body).catch(fail),
       talk: (down) => dispatchEvent(new CustomEvent('ship-talk', { detail: down })),
-      left: () => setMode('flat')
+      left: () => setMode('flat'),
+      walked: (at) => setNear(at > 0.5)
     })
     room.current.update(view())
     return room.current
@@ -136,6 +137,7 @@ function useSpace({ s, members, face, names, speaker, chairAgent, fail }) {
   const buttons = (
     <>
       <Button onClick={mode === 'preview' ? () => setMode('flat') : preview}>{mode === 'preview' ? 'Flat view' : '3D view'}</Button>
+      {mode === 'preview' && <Button onClick={() => room.current?.walk(near ? 0 : 1)}>{near ? 'Back to my seat' : 'Go to the board'}</Button>}
       {xrOk &&
         (mode === 'vr' ? (
           <Button tone="coral" onClick={leave}>
@@ -152,7 +154,7 @@ function useSpace({ s, members, face, names, speaker, chairAgent, fail }) {
     <>
       <div
         ref={host}
-        aria-label={mode === 'preview' ? 'The room in 3D: drag to look around, click a button or a board to use it' : undefined}
+        aria-label={mode === 'preview' ? 'The room in 3D: drag to look around, the wheel or W and S to walk to the board and back, click a button or a board to use it' : undefined}
         aria-hidden={mode !== 'preview'}
         className={mode === 'preview' ? 'absolute inset-0 z-10 overflow-hidden rounded-[1vw] border border-line' : 'pointer-events-none fixed top-0 left-0 size-px opacity-0'}
       />
@@ -194,9 +196,6 @@ function useSpace({ s, members, face, names, speaker, chairAgent, fail }) {
             <Portrait agent={face[m.id]} size={256} />
           </div>
         ))}
-        <div data-face="crew-lead">
-          <Portrait agent={chairAgent} size={256} />
-        </div>
       </div>
     </>
   )
@@ -229,11 +228,13 @@ function Lobby({ state, h, fail }) {
   const [repo, setRepo] = useState(repos[0]?.name || '')
   const [topic, setTopic] = useState('')
   const [busy, setBusy] = useState(false)
+  const [room, setRoom] = useState(null) // null: everyone switched on, the product lead in the chair
+  const chosen = room || { ids: h.panel.filter((m) => m.enabled).map((m) => m.id), chair: 'product-lead' }
   const start = async (e) => {
     e.preventDefault()
     setBusy(true)
     try {
-      await post('holodeck/start', { repo, topic })
+      await post('holodeck/start', { repo, topic, room: chosen.ids, chair: chosen.chair })
     } catch (error) {
       fail(error)
     } finally {
@@ -264,13 +265,60 @@ function Lobby({ state, h, fail }) {
             <input className={inputClass} value={topic} placeholder="signup alerts, the billing model, a new onboarding flow…" onChange={(e) => setTopic(e.target.value)} />
           </Field>
         </div>
-        <Button tone="mint" type="submit" disabled={busy || !repo || !topic.trim()}>
+        <Button tone="mint" type="submit" disabled={busy || !repo || !topic.trim() || !chosen.ids.length}>
           {busy ? 'Opening…' : 'Start the session'}
         </Button>
       </form>
+      <RoomPicker panel={h.panel} ids={chosen.ids} chair={chosen.chair} onChange={(ids, chair) => setRoom({ ids, chair })} />
       <PastList h={h} fail={fail} />
       <PanelEditor h={h} fail={fail} face={faces(h.panel, state.crew?.agents)} />
     </div>
+  )
+}
+
+// ---------------------------------------------------------------- who is in the room
+
+/** Who is in the room, ticked, and who of them chairs. The chair follows when the one chairing leaves. */
+function RoomPicker({ panel, ids, chair, onChange, onClose }) {
+  const lead = (list, c) => (list.includes(c) ? c : list.includes('product-lead') ? 'product-lead' : list[0] || '')
+  const toggle = (id) => {
+    const next = ids.includes(id) ? ids.filter((x) => x !== id) : panel.map((m) => m.id).filter((x) => x === id || ids.includes(x))
+    onChange(next, lead(next, chair))
+  }
+  return (
+    <section aria-label="Who is in the room" className="flex flex-col gap-3 rounded-[1.2vw_0.3vw] border border-line bg-panel p-4">
+      <div className="flex flex-wrap items-center gap-3">
+        <h3 className="m-0 mr-auto text-lg font-bold tracking-[0.06em]">Who is in the room</h3>
+        <label className="flex items-center gap-2 text-sm">
+          Chair
+          <select aria-label="Who chairs" className={`${inputClass} w-auto`} value={lead(ids, chair)} onChange={(e) => onChange(ids, e.target.value)} disabled={!ids.length}>
+            {panel
+              .filter((m) => ids.includes(m.id))
+              .map((m) => (
+                <option key={m.id} value={m.id}>
+                  {m.call ? `${m.call} (${m.name})` : m.name}
+                </option>
+              ))}
+          </select>
+        </label>
+        {onClose && <Button onClick={onClose}>Done</Button>}
+      </div>
+      <p className="m-0 text-sm text-dim">
+        A smaller room for a smaller question. The chair opens the session, answers what is put to the room, drafts the stories onto the board and wraps up. By voice: "bring Juno in", "Theo can go", "make Iris chair".
+      </p>
+      <ul className="m-0 flex list-none flex-wrap gap-2 p-0">
+        {panel.map((m) => (
+          <li key={m.id}>
+            <label className={`flex min-h-11 cursor-pointer items-center gap-2 rounded-md border px-3 text-sm ${ids.includes(m.id) ? 'border-cyan text-text' : 'border-line text-dim'}`}>
+              <input type="checkbox" checked={ids.includes(m.id)} onChange={() => toggle(m.id)} />
+              {m.call ? `${m.call} · ${m.name}` : m.name}
+              {lead(ids, chair) === m.id && <span className="font-mono text-xs text-amber">chair</span>}
+            </label>
+          </li>
+        ))}
+      </ul>
+      {!ids.length && <p className="m-0 text-sm text-coral">Pick at least one.</p>}
+    </section>
   )
 }
 
@@ -392,7 +440,7 @@ function PanelEditor({ h, fail, face, onClose }) {
 
 // ---------------------------------------------------------------- the session
 
-function Member({ m, face, said, speaking, thinking }) {
+function Member({ m, face, said, speaking, thinking, chair = false }) {
   const last = said.findLast((x) => x.from === m.id && x.text)
   return (
     <li
@@ -405,7 +453,10 @@ function Member({ m, face, said, speaking, thinking }) {
       </div>
       <div className="flex min-w-0 flex-col gap-[0.2vw]">
         <span className="text-[1.25vw] leading-tight font-bold">{m.call || m.name}</span>
-        <span className="text-[0.8vw] tracking-[0.08em] text-dim uppercase">{m.call ? `${m.name} · ${m.station}` : m.station}</span>
+        <span className="text-[0.8vw] tracking-[0.08em] text-dim uppercase">
+          {chair && <span className="text-amber">Chair · </span>}
+          {m.call ? `${m.name} · ${m.station}` : m.station}
+        </span>
         <span className={`line-clamp-3 text-[0.95vw] leading-snug ${speaking ? 'text-text' : 'text-dim'}`}>
           {speaking ? last?.text || 'Speaking…' : thinking ? 'Thinking…' : last ? clip(last.text, 160) : 'Listening.'}
         </span>
@@ -414,10 +465,140 @@ function Member({ m, face, said, speaking, thinking }) {
   )
 }
 
+/**
+ * Zoom and move a drawing: the wheel or pinch zooms at the pointer, a drag moves it,
+ * Fit puts it back. The drawing itself never takes the pointer, so it cannot steal one.
+ */
+function useZoom() {
+  const box = useRef(null)
+  const [z, setZ] = useState({ k: 1, x: 0, y: 0 })
+  const drag = useRef(null)
+  const zoomAt = (factor, cx, cy) =>
+    setZ((p) => {
+      const k = Math.min(6, Math.max(1, p.k * factor))
+      if (k === 1) return { k: 1, x: 0, y: 0 }
+      // The point under the pointer stays under it.
+      return { k, x: cx - ((cx - p.x) * k) / p.k, y: cy - ((cy - p.y) * k) / p.k }
+    })
+  useEffect(() => {
+    const el = box.current
+    if (!el) return
+    const wheel = (e) => {
+      e.preventDefault()
+      const r = el.getBoundingClientRect()
+      zoomAt(Math.exp(-e.deltaY * 0.0015), e.clientX - r.left, e.clientY - r.top)
+    }
+    el.addEventListener('wheel', wheel, { passive: false })
+    return () => el.removeEventListener('wheel', wheel)
+  })
+  const center = (factor) => {
+    const r = box.current?.getBoundingClientRect()
+    if (r) zoomAt(factor, r.width / 2, r.height / 2)
+  }
+  const handlers = {
+    onPointerDown: (e) => {
+      if (z.k === 1) return
+      drag.current = { x: e.clientX, y: e.clientY, from: z }
+      e.currentTarget.setPointerCapture(e.pointerId)
+    },
+    onPointerMove: (e) => {
+      const d = drag.current
+      if (d) setZ({ ...d.from, x: d.from.x + e.clientX - d.x, y: d.from.y + e.clientY - d.y })
+    },
+    onPointerUp: () => (drag.current = null)
+  }
+  const style = { transform: `translate(${z.x}px, ${z.y}px) scale(${z.k})`, transformOrigin: '0 0' }
+  const full = () => (document.fullscreenElement ? document.exitFullscreen() : box.current?.parentElement?.requestFullscreen?.())
+  const controls = (
+    <div className="absolute top-[0.6vw] right-[0.6vw] z-10 flex gap-[0.3vw]">
+      <Button aria-label="Zoom out" className="min-h-9 px-3" onClick={() => center(1 / 1.4)} disabled={z.k === 1}>
+        −
+      </Button>
+      <Button aria-label="Zoom in" className="min-h-9 px-3" onClick={() => center(1.4)}>
+        +
+      </Button>
+      <Button className="min-h-9" onClick={() => setZ({ k: 1, x: 0, y: 0 })} disabled={z.k === 1}>
+        Fit
+      </Button>
+      <Button className="min-h-9" onClick={full}>
+        Full screen
+      </Button>
+    </div>
+  )
+  return { box, style, handlers, controls, zoomed: z.k > 1, reset: () => setZ({ k: 1, x: 0, y: 0 }) }
+}
+
+const STATE = {
+  draft: ['Draft', 'text-dim border-line'],
+  issue: ['Issue', 'text-mint border-mint'],
+  waiting: ['On Proposals', 'text-amber border-amber']
+}
+
+/** The stories as the chair has them: each with its checklist, the decisions it builds, and its boards to switch to. */
+function StoriesBoard({ s, act }) {
+  const items = s.stories?.items || []
+  return (
+    <div className="absolute inset-0 overflow-auto p-[1vw]">
+      <p className="m-0 mb-[0.8vw] text-[1vw] text-dim">
+        {s.stories?.wrapped
+          ? `Written up and approved at the wrap-up: GitHub issues on ${short(s.repo)}, not queued. Queue them when you want the pipeline to start.`
+          : 'A draft: nothing is filed until you wrap up, when each story becomes a GitHub issue. Say what to change, then "show the stories" again.'}
+      </p>
+      <ol className="m-0 grid list-none grid-cols-[repeat(auto-fill,minmax(24vw,1fr))] gap-[0.8vw] p-0">
+        {items.map((x, i) => (
+          <li key={x.title} className="flex flex-col gap-[0.4vw] rounded-[0.8vw_0.2vw] border border-line bg-panel p-[0.8vw]">
+            <div className="flex items-start gap-[0.5vw]">
+              <span className="font-mono text-[1vw] text-dim">{i + 1}</span>
+              <h4 className="m-0 flex-1 text-[1.15vw] leading-tight font-bold">{x.title}</h4>
+              {x.url ? (
+                <a href={x.url} target="_blank" rel="noreferrer" className={`rounded border px-[0.4vw] font-mono text-[0.75vw] whitespace-nowrap ${STATE.issue[1]}`}>
+                  #{x.issue}
+                  {x.earlier ? ' · before' : ''}
+                </a>
+              ) : (
+                <span className={`rounded border px-[0.4vw] font-mono text-[0.75vw] whitespace-nowrap ${STATE[x.state]?.[1] || ''}`}>{STATE[x.state]?.[0] || x.state}</span>
+              )}
+            </div>
+            {x.added && <span className="text-[0.8vw] text-amber">Added by the chair to cover a decision</span>}
+            <p className="m-0 text-[0.9vw] leading-snug text-dim">{x.why}</p>
+            {x.criteria.length > 0 && (
+              <ul className="m-0 flex list-none flex-col gap-[0.15vw] p-0 text-[0.85vw]">
+                {x.criteria.map((c) => (
+                  <li key={c}>☐ {c}</li>
+                ))}
+              </ul>
+            )}
+            {x.decisions.length > 0 && (
+              <ul className="m-0 list-disc pl-[1vw] text-[0.8vw] text-dim">
+                {x.decisions.map((d) => (
+                  <li key={d}>{d}</li>
+                ))}
+              </ul>
+            )}
+            <div className="mt-auto flex flex-wrap gap-[0.3vw]">
+              {(x.boards.length ? x.boards : s.boards.map((b) => b.title)).map((t) => {
+                const b = s.boards.find((y) => y.title.toLowerCase() === t.toLowerCase()) || s.boards.find((y) => y.title.toLowerCase().includes(t.toLowerCase()))
+                return b ? (
+                  <button key={t} onClick={() => act({ action: 'show', board: b.id })} className="rounded-[0.6vw_0.15vw] border border-violet px-[0.6vw] py-[0.15vw] text-[0.85vw] text-violet">
+                    {b.title}
+                  </button>
+                ) : null
+              })}
+            </div>
+          </li>
+        ))}
+      </ol>
+      {!items.length && <p className="m-0 text-[1.2vw] text-dim">No stories yet.</p>}
+    </div>
+  )
+}
+
 function Board({ s, fail }) {
-  const shown = s.boards.find((b) => b.id === s.shown) || s.boards.at(-1) || null
+  const stories = s.shown === 'stories' && s.stories
+  const shown = stories ? null : s.boards.find((b) => b.id === s.shown) || s.boards.at(-1) || null
   const [peek, setPeek] = useState(true) // look at a waiting drawing rather than the board
   const seen = useRef(s.proposal?.id)
+  const zoom = useZoom()
   useEffect(() => {
     if (s.proposal && s.proposal.id !== seen.current) {
       seen.current = s.proposal.id
@@ -427,19 +608,31 @@ function Board({ s, fail }) {
   const act = (body) => post('holodeck/board', body).catch(fail)
   const waiting = s.proposal && peek ? s.proposal : null
   const html = waiting ? waiting.html : shown?.html || ''
+  // A new drawing starts at the whole picture.
+  useEffect(() => zoom.reset(), [html]) // eslint-disable-line react-hooks/exhaustive-deps
+  const tab = (on) => `rounded-[0.8vw_0.2vw] border px-[0.9vw] py-[0.3vw] text-[1vw] ${on ? 'border-cyan bg-[#0E2440] text-cyan' : 'border-line text-dim'}`
 
   return (
     <div className="flex min-h-0 flex-1 flex-col gap-[0.6vw]">
       <div className="flex flex-wrap items-center gap-[0.5vw]">
         {s.boards.map((b) => (
-          <button
-            key={b.id}
-            onClick={() => act({ action: 'show', board: b.id })}
-            className={`rounded-[0.8vw_0.2vw] border px-[0.9vw] py-[0.3vw] text-[1vw] ${b.id === shown?.id && !waiting ? 'border-cyan bg-[#0E2440] text-cyan' : 'border-line text-dim'}`}
-          >
+          <button key={b.id} onClick={() => act({ action: 'show', board: b.id })} className={tab(b.id === shown?.id && !waiting)}>
             {b.title}
           </button>
         ))}
+        {s.stories && (
+          <button onClick={() => act({ action: 'show', board: 'stories' })} className={`${tab(Boolean(stories) && !waiting)} border-dashed`}>
+            Stories ({s.stories.items.length})
+          </button>
+        )}
+        <button
+          onClick={() => act({ action: 'draft' })}
+          disabled={Boolean(s.busy)}
+          title="The chair drafts the stories onto the board, filing nothing"
+          className="rounded-[0.8vw_0.2vw] border border-dashed border-amber px-[0.9vw] py-[0.3vw] text-[1vw] text-amber disabled:opacity-40"
+        >
+          {s.busy?.drafting ? 'Drafting the stories…' : s.stories ? 'Redraft stories' : 'Draft stories'}
+        </button>
         {shown && shown.versions > 1 && !waiting && (
           <span className="ml-auto flex items-center gap-[0.4vw] font-mono text-[0.9vw] text-dim">
             <button aria-label="Earlier version" disabled={shown.at === 0} onClick={() => act({ action: 'version', board: shown.id, version: shown.at - 1 })} className="px-[0.4vw] disabled:opacity-30">
@@ -458,14 +651,23 @@ function Board({ s, fail }) {
         )}
       </div>
       <div className={`relative min-h-0 flex-1 overflow-hidden rounded-[1.4vw_0.4vw_1.4vw_0.4vw] border-2 bg-[#0B1220] ${waiting ? 'border-amber' : 'border-line'}`}>
-        {html ? (
-          // Sealed: a drawing cannot run scripts, reach the network or touch this page.
-          <iframe title={waiting ? `Proposed: ${waiting.title}` : shown?.title || 'Board'} sandbox="" srcDoc={html} className="absolute inset-0 size-full border-0" />
+        {stories && !waiting ? (
+          <StoriesBoard s={s} act={act} />
+        ) : html ? (
+          <>
+            <div ref={zoom.box} {...zoom.handlers} className={`absolute inset-0 overflow-hidden ${zoom.zoomed ? 'cursor-grab' : ''}`}>
+              <div className="absolute inset-0" style={zoom.style}>
+                {/* Sealed: a drawing cannot run scripts, reach the network or touch this page. */}
+                <iframe title={waiting ? `Proposed: ${waiting.title}` : shown?.title || 'Board'} sandbox="" srcDoc={html} className="pointer-events-none absolute inset-0 size-full border-0" />
+              </div>
+            </div>
+            {zoom.controls}
+          </>
         ) : (
           <p className="m-0 grid h-full place-items-center text-[1.4vw] text-dim">{s.drawing ? 'The first board is being drawn…' : 'Nothing on the board yet.'}</p>
         )}
         {s.proposal && (
-          <div className="absolute inset-x-[1vw] bottom-[0.8vw] flex items-center gap-[0.8vw] rounded-[0.8vw] border border-amber bg-[#1A1408]/95 px-[1vw] py-[0.4vw]">
+          <div className="absolute inset-x-[1vw] bottom-[0.8vw] z-10 flex items-center gap-[0.8vw] rounded-[0.8vw] border border-amber bg-[#1A1408]/95 px-[1vw] py-[0.4vw]">
             <span className="mr-auto line-clamp-2 min-w-0 flex-1 text-[0.95vw] leading-snug text-amber" title={s.proposal.why}>
               <b>{peek ? 'Proposed' : 'Waiting'}: {s.proposal.title}.</b> <span className="text-dim">Say yes to put it up.</span> {s.proposal.why}
             </span>
@@ -506,13 +708,14 @@ function Transcript({ s, names, all = false }) {
 function Room({ state, h, fail, editing, setEditing }) {
   const s = h.session
   const speaker = useSpeaker()
-  const members = h.panel.filter((m) => m.enabled)
+  // Only those in the room: the ones chosen for this session, in the panel's order.
+  const members = h.panel.filter((m) => (s.room || []).includes(m.id))
   const face = faces(h.panel, state.crew?.agents)
   const half = Math.ceil(members.length / 2)
-  const names = { you: 'You', chair: state.crew?.agents?.find((a) => a.id === 'crew-lead')?.name || 'Chair', ...Object.fromEntries(h.panel.map((m) => [m.id, m.call || m.name])) }
+  const names = { you: 'You', computer: 'Computer', chair: 'Chair', ...Object.fromEntries(h.panel.map((m) => [m.id, m.call || m.name])) }
+  const chair = h.panel.find((m) => m.id === s.chair)
   const [text, setText] = useState('')
-  const chairAgent = state.crew?.agents?.find((a) => a.id === 'crew-lead') || { id: 'crew-lead' }
-  const space = useSpace({ s, members, face, names, speaker, chairAgent, fail })
+  const space = useSpace({ s, members, face, names, speaker, fail })
   const send = async (e) => {
     e.preventDefault()
     const said = text.trim()
@@ -527,7 +730,7 @@ function Room({ state, h, fail, editing, setEditing }) {
   const side = (list) => (
     <ul className="m-0 flex w-[19vw] shrink-0 list-none flex-col gap-[0.8vw] overflow-hidden p-0">
       {list.map((m) => (
-        <Member key={m.id} m={m} face={face[m.id]} said={s.messages} speaking={speaker === m.id} thinking={s.busy?.who === m.id || s.drawing?.by === m.id} />
+        <Member key={m.id} m={m} face={face[m.id]} said={s.messages} chair={m.id === s.chair} speaking={speaker === m.id} thinking={s.busy?.who === m.id || s.drawing?.by === m.id} />
       ))}
     </ul>
   )
@@ -536,6 +739,13 @@ function Room({ state, h, fail, editing, setEditing }) {
     return (
       <div className="flex min-h-0 flex-1 flex-col overflow-auto px-[2vw] pt-[1.4vw]">
         <PastList h={h} fail={fail} onClose={() => setEditing(false)} />
+      </div>
+    )
+  }
+  if (editing === 'room') {
+    return (
+      <div className="flex min-h-0 flex-1 flex-col overflow-auto px-[2vw] pt-[1.4vw]">
+        <RoomPicker panel={h.panel} ids={s.room || []} chair={s.chair} onChange={(room, c) => room.length && post('holodeck/room', { room, chair: c }).catch(fail)} onClose={() => setEditing(false)} />
       </div>
     )
   }
@@ -551,13 +761,17 @@ function Room({ state, h, fail, editing, setEditing }) {
     <div className="flex min-h-0 flex-1 flex-col gap-[0.9vw] px-[1.6vw] pt-[1.1vw]">
       <header className="flex items-end gap-[1.5vw]">
         <div className="mr-auto flex min-w-0 flex-col">
-          <span className="font-mono text-[0.85vw] tracking-[0.3em] text-cyan">HOLODECK · {short(s.repo).toUpperCase()}</span>
+          <span className="font-mono text-[0.85vw] tracking-[0.3em] text-cyan">
+            HOLODECK · {short(s.repo).toUpperCase()}
+            {chair ? ` · ${(chair.call || chair.name).toUpperCase()} CHAIRS` : ''}
+          </span>
           <h2 className="m-0 truncate text-[2.1vw] leading-tight font-bold">{s.topic}</h2>
         </div>
-        {s.busy?.who === 'chair' && <span className="animate-pulse text-[1vw] text-amber">The chair is writing the note…</span>}
+        {s.busy?.wrapping && <span className="animate-pulse text-[1vw] text-amber">{chair?.call || 'The chair'} is writing the note…</span>}
         {space.mode === 'vr' && <span className="animate-pulse text-[1vw] text-cyan">In VR</span>}
         {space.buttons}
         <Button onClick={() => setEditing('past')}>Past sessions</Button>
+        <Button onClick={() => setEditing('room')}>Room</Button>
         <Button onClick={() => setEditing(true)}>Panel</Button>
         <Button tone="amber" disabled={Boolean(s.busy)} onClick={() => post('holodeck/say', { text: 'Wrap up' }).catch(fail)}>
           Wrap up
@@ -657,7 +871,7 @@ function PastRoom({ state, h, fail }) {
   const version = board?.versions[at]
   const face = faces(h.panel, state.crew?.agents)
   const members = h.panel.filter((m) => v.messages.some((x) => x.from === m.id))
-  const names = { you: 'You', chair: state.crew?.agents?.find((a) => a.id === 'crew-lead')?.name || 'Chair', ...Object.fromEntries(h.panel.map((m) => [m.id, m.call || m.name])) }
+  const names = { you: 'You', computer: 'Computer', chair: 'Chair', ...Object.fromEntries(h.panel.map((m) => [m.id, m.call || m.name])) }
   const act = (action) => post('holodeck/past', { action, id: v.id }).catch(fail)
   const half = Math.ceil(members.length / 2)
   const side = (list) => (

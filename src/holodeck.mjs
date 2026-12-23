@@ -12,6 +12,11 @@
 // head the decisions that are theirs, and adds the stories agreed as proposals,
 // which reach GitHub only when you approve them.
 //
+// You choose who is in the room for a session (everyone on the panel, unless you
+// pick fewer) and who of them chairs it (the product lead, unless you pick another).
+// The chair opens, drafts the stories onto the board when asked, and wraps up. The
+// crew stay at their stations: the computer says only what the room itself says.
+//
 // One session is open at a time. It lives in memory and is saved on every change.
 
 import { randomBytes } from 'node:crypto'
@@ -19,7 +24,7 @@ import { existsSync, mkdirSync, readdirSync, rmSync, writeFileSync } from 'node:
 import path from 'node:path'
 import { HOME, agentEnv, readJson, record, repos, runAsync, takeSlot, writeJson } from './core.mjs'
 import { MODELS, board as crewBoard, getAgent, postNote, slug } from './crew.mjs'
-import { addProposals, attachDesign } from './knowledge.mjs'
+import { addProposals, attachDesign, proposals } from './knowledge.mjs'
 import { stripWake } from './command.mjs'
 import { closest, flat } from './hearing.mjs'
 
@@ -170,10 +175,65 @@ export const _reset = () => {
 /** The open session, or null. */
 export const session = () => load()
 
-/** Who someone in the transcript is, by id. */
 /** "Iris (Architect)", or the role alone for a specialist with no name. */
 export const label = (m) => (m.call ? `${m.call} (${m.name})` : m.name)
-const whoName = (id) => (id === 'you' ? 'Captain' : id === 'chair' ? 'Chair' : (panel().find((m) => m.id === id) && label(panel().find((m) => m.id === id))) || id)
+/** Who someone in the transcript is, by id ('chair' is how sessions before the room choice named the chair). */
+const whoName = (id) => (id === 'you' ? 'Captain' : id === 'computer' ? 'Computer' : id === 'chair' ? 'Chair' : (panel().find((m) => m.id === id) && label(panel().find((m) => m.id === id))) || id)
+
+// ---------------------------------------------------------------- who is in the room
+
+export const DEFAULT_CHAIR = 'product-lead'
+
+/** Who is in a session's room, by id: the ones chosen, or for a session that never chose, everyone switched on. */
+function roomOf(s) {
+  const all = panel()
+  const on = all.filter((m) => m.enabled).map((m) => m.id)
+  const ids = (s?.room || on).filter((id) => all.some((m) => m.id === id))
+  return ids.length ? ids : on
+}
+
+/** Who chairs: the one chosen, if in the room; else the product lead, if in the room; else the first in it. */
+function chairOf(s) {
+  const ids = roomOf(s)
+  return ids.includes(s?.chair) ? s.chair : ids.includes(DEFAULT_CHAIR) ? DEFAULT_CHAIR : ids[0]
+}
+
+const inRoom = () => {
+  const ids = roomOf(S)
+  return panel().filter((m) => ids.includes(m.id))
+}
+const chairMember = () => panel().find((m) => m.id === chairOf(S)) || null
+
+/** A room as asked for: known ids only, at least one, and a chair among them. */
+function chooseRoom(room, chair) {
+  const all = panel()
+  const ids = room == null ? all.filter((m) => m.enabled).map((m) => m.id) : [...new Set([].concat(room).map(String))].filter((id) => all.some((m) => m.id === id))
+  if (!ids.length) throw new Error('Pick at least one specialist for the room.')
+  const c = ids.includes(chair) ? chair : ids.includes(DEFAULT_CHAIR) ? DEFAULT_CHAIR : ids[0]
+  return { room: ids, chair: c }
+}
+
+/** Changes who is in the open session's room, or who chairs it. */
+export function setRoom({ room, chair } = {}, hooks = {}) {
+  const s = load()
+  if (!s) throw new Error('No Holodeck session is open.')
+  const next = chooseRoom(room ?? roomOf(s), chair ?? chairOf(s))
+  S.room = next.room
+  S.chair = next.chair
+  save()
+  hooks.changed?.()
+  return holoState().session
+}
+
+/** A specialist named in what was said ("Juno", "the designer", "Juneau"), if one is. */
+function memberByWords(words, members = panel()) {
+  const w = flat(String(words || '').replace(/^the /i, ''))
+  if (!w) return null
+  const hit = members.find((m) => flat(m.call || '') === w || flat(m.name) === w || flat(m.name.split(' ')[0]) === w)
+  if (hit) return hit
+  const near = closest(w, members.filter((m) => m.call).map((m) => m.call))
+  return near ? members.find((m) => m.call === near) : null
+}
 
 /** What the page shows: the panel, with their heads, and the session as it stands. */
 export function holoState() {
@@ -185,6 +245,9 @@ export function holoState() {
       id: s.id,
       repo: s.repo,
       topic: s.topic,
+      room: roomOf(s),
+      chair: chairOf(s),
+      stories: s.stories || null,
       startedAt: s.startedAt,
       busy: s.busy,
       drawing: s.drawing,
@@ -209,15 +272,16 @@ export function holoState() {
 }
 
 /** Opens a session on a system and topic; one that was open is put away first. */
-export function startSession({ repo, topic }, hooks = {}) {
+export function startSession({ repo, topic, room, chair }, hooks = {}) {
   const r = repos().find((x) => x.name === repo)
   if (!r) throw new Error(`There is no system called ${repo || '(none given)'}.`)
   const what = String(topic || '').trim().slice(0, 200)
   if (!what) throw new Error('Say what the session is about.')
-  if (!panel().some((m) => m.enabled)) throw new Error('Every specialist is switched off: turn one on first.')
+  if (room == null && !panel().some((m) => m.enabled)) throw new Error('Every specialist is switched off: turn one on first.')
+  const chosen = chooseRoom(room, chair)
   if (load()) endSession()
   viewing = null
-  S = { id: newId(), repo: r.name, topic: what, startedAt: now(), messages: [], boards: [], shown: null, proposal: null, busy: null, drawing: null, wrap: null, waiting: [] }
+  S = { id: newId(), repo: r.name, topic: what, startedAt: now(), room: chosen.room, chair: chosen.chair, messages: [], boards: [], shown: null, proposal: null, busy: null, drawing: null, wrap: null, stories: null, waiting: [] }
   save()
   turn({ opening: true }, hooks)
   return holoState().session
@@ -260,7 +324,7 @@ export function pastSessions() {
       boards: s.boards.length,
       said: s.messages.filter((m) => m.text).length,
       wrapped: Boolean(s.wrap),
-      speakers: [...new Set(s.messages.map((m) => m.from).filter((f) => f !== 'you' && f !== 'chair'))]
+      speakers: [...new Set(s.messages.map((m) => m.from).filter((f) => f !== 'you' && f !== 'chair' && f !== 'computer'))]
     })
   }
   return [...summaries.values()].sort((a, b) => (b.endedAt || b.startedAt).localeCompare(a.endedAt || a.startedAt))
@@ -304,7 +368,10 @@ export function resumeSession(id, hooks = {}) {
   if (load()) endSession()
   S = { ...past, endedAt: undefined, busy: null, drawing: null, waiting: [], proposal: null, resumedAt: now() }
   delete S.endedAt
-  S.messages.push({ from: 'chair', text: `Resuming "${S.topic}" from ${S.startedAt.slice(0, 10)}. Where were we?`, at: now(), resumed: true })
+  // A session from before the room was chosen gets today's: everyone on, the product lead in the chair.
+  S.room = roomOf(S)
+  S.chair = chairOf(S)
+  S.messages.push({ from: 'computer', text: `Resuming "${S.topic}" from ${S.startedAt.slice(0, 10)}.`, at: now(), resumed: true })
   save()
   viewing = null
   hooks.changed?.()
@@ -326,6 +393,12 @@ const WRAP = /\b(wrap (it |this |things )?up|sum (it |this )?up|summari[sz]e (it
 const END = /\b(end|close|leave|exit|finish) (the |this )?(session|holodeck|meeting)\b/
 const short_ = (t, n) => t.split(/\s+/).length <= n
 const SHOW = /^(?:show|open|switch to|go to|bring up|pull up)(?: me)?(?: the)? (.+?)(?: board| tab| diagram| one)?$/
+// "Show the stories", "draft the stories", "let's see the stories".
+const STORIES = /\b(show|draft|write( up)?|list|see|put up|redo|redraft|update)( me)?( the| our)?( draft)? stories\b/
+// "Bring Juno in", "Theo can go", "make Iris chair".
+const BRING = /^(?:bring|invite|call|add) (.+?) (?:in|back|back in|into the (?:room|session)|to the (?:room|session))$/
+const SEND = /^(?:send (.+?) out|(.+?) can (?:go|leave)|let (.+?) go)$/
+const CHAIR = /^(?:make (.+?) (?:the )?chair|(.+?) (?:is|will be|can be) (?:the )?chair|(.+?) chairs?(?: this| the session)?)$/
 
 /** Where a board's title best matches what was said, if it does. */
 function boardByWords(words, boards) {
@@ -399,10 +472,39 @@ export async function hearHolo(raw, hooks = {}) {
       return { said: `"${b.title}" is on the board.` }
     }
   }
+  // Who is in the room, and who chairs.
+  if ((m = BRING.exec(t) || SEND.exec(t) || CHAIR.exec(t)) && short_(t, 8)) {
+    const who = memberByWords(m.slice(1).find(Boolean))
+    if (who) {
+      const ids = roomOf(s)
+      if (BRING.test(t)) setRoom({ room: [...ids, who.id] }, hooks)
+      else if (SEND.test(t)) {
+        if (ids.length === 1 && ids[0] === who.id) return { said: `${who.call || who.name} is the only one in the room.` }
+        setRoom({ room: ids.filter((id) => id !== who.id), chair: chairOf(s) === who.id ? undefined : chairOf(s) }, hooks)
+      } else setRoom({ room: ids.includes(who.id) ? ids : [...ids, who.id], chair: who.id }, hooks)
+      const chair = chairMember()
+      say('computer', `In the room: ${inRoom().map((x) => x.call || x.name).join(', ')}. ${chair.call || chair.name} chairs.`)
+      changed()
+      return { said: '' }
+    }
+  }
+  if (STORIES.test(t) && short_(t, 10)) {
+    // Shown again as it is when nothing was said since it was drafted; otherwise drafted afresh.
+    const since = s.stories && s.messages.filter((x) => x.from === 'you' && x.at > s.stories.at).length === 0
+    say('you', text)
+    if (since) {
+      S.shown = 'stories'
+      save()
+      changed()
+      return { said: 'The stories are on the board.' }
+    }
+    draftStories(hooks)
+    return { said: `${chairMember()?.call || 'The chair'} is drafting the stories onto the board.` }
+  }
   if (WRAP.test(t) && short_(t, 10) && !END.test(t)) {
     say('you', text)
     wrapUp(hooks)
-    return { said: 'Wrapping up: the chair is writing the design note.' }
+    return { said: `Wrapping up: ${chairMember()?.call || 'the chair'} is writing the design note.` }
   }
   if (END.test(t) && short_(t, 10)) {
     endSession()
@@ -427,6 +529,14 @@ export async function hearHolo(raw, hooks = {}) {
   }
   turn({ speakers: picked.speakers }, hooks)
   return { said: '' }
+}
+
+// ---------------------------------------------------------------- making issues
+
+// The server's way of approving a proposal (an issue in your name, not queued); without one, stories wait on the Proposals.
+let approver = null
+export const useApprover = (fn) => {
+  approver = fn || null
 }
 
 // ---------------------------------------------------------------- running a model
@@ -475,21 +585,23 @@ const PICK_SCHEMA = {
 
 /** Who should answer: those named, or the ones the picker chooses. */
 async function pick(text, hooks) {
-  const members = panel().filter((m) => m.enabled)
+  const members = inRoom()
+  const chair = chairMember()
   const named = addressed(text, members)
   if (named.length) return { speakers: named.map((m) => m.id), ship: false }
+  if (members.length === 1) return { speakers: [members[0].id], ship: false }
   try {
     const out = await runModel({
       who: 'The picker',
       model: 'claude-haiku-5-5',
       budget: 0.2,
       schema: PICK_SCHEMA,
-      prompt: `A design session on ${short(S.repo)} about "${S.topic}". The panel:\n${members.map((m) => `- ${m.id}${m.call ? ` (${m.call})` : ''}: ${m.role.split('.')[0]}.`).join('\n')}\n\nThe last few things said:\n${S.messages.slice(-6).map((x) => `${whoName(x.from)}: ${x.text}`).join('\n')}\n\nThe captain just said: "${text}"\n\nPick who should answer, one to three, most relevant first. Pick only those with something of their own to add; a quick question needs one. Use the ids above.`
+      prompt: `A design session on ${short(S.repo)} about "${S.topic}". The panel:\n${members.map((m) => `- ${m.id}${m.call ? ` (${m.call})` : ''}: ${m.role.split('.')[0]}.`).join('\n')}\n\nThe last few things said:\n${S.messages.slice(-6).map((x) => `${whoName(x.from)}: ${x.text}`).join('\n')}\n\nThe captain just said: "${text}"\n\nPick who should answer, one to three, most relevant first. Pick only those with something of their own to add; a quick question needs one. ${chair ? `${chair.id} chairs the session: pick them for a question to the room as a whole, about where the session stands or what comes next. ` : ''}Use the ids above.`
     })
     const ids = (out.speakers || []).filter((id) => members.some((m) => m.id === id)).slice(0, 3)
-    return { speakers: ids.length ? ids : [members[0].id], ship: Boolean(out.ship) }
+    return { speakers: ids.length ? ids : [(chair || members[0]).id], ship: Boolean(out.ship) }
   } catch {
-    return { speakers: [members[0].id], ship: false }
+    return { speakers: [(chair || members[0]).id], ship: false }
   }
 }
 
@@ -533,6 +645,8 @@ ${headBrief(m)}
 
 The others in the room: ${others.map(label).join(', ')}; call them by their names.${m.call ? ` The captain may call you ${m.call} or by your role.` : ''} ${m.reads ? `You may read the code (read-only), in ${repoPath(S.repo)}; do so when it helps you speak about what is really there, briefly.` : 'You do not read the code: speak from the conversation and your role.'}
 
+${chairOf(S) === m.id ? `You chair this session: keep it moving towards a design the captain can build, answer what is put to the room as a whole, and say where things stand when asked. When the captain says "show the stories" you draft them onto the board; when they say "wrap up" you write the design note and file the stories. ` : `${(() => { const c = chairMember(); return c ? `${c.call || c.name} chairs this session.` : '' })()} `}
+
 How to speak: this is spoken aloud in a room, so say one to four sentences, plain and conversational, no markdown or lists. Speak as yourself, to the captain and the others; add what only you would add, agree or disagree with what was said before you, and ask the captain a question when a decision is theirs. Do not repeat what others said.
 
 The board: when the conversation settles something worth seeing (a system diagram, a data model, a flow, a sequence, a screen), ask for it to be drawn with draw_board and draw_change. It is drawn after the turn and goes up only when the captain says yes. Do not ask for a drawing every turn. A design is not finished without its pictures: the architecture (the parts and how they connect), a data model (an ERD: tables, keys, relations) whenever the design stores data, and the deployment when servers or hosting come up. When the conversation reaches one that is missing, ask for it. The boards go with the stories, so the agents who build them see what you drew.
@@ -550,8 +664,11 @@ ${opening ? `The session is just starting. Open it: say in a sentence or two how
  */
 async function turn({ speakers = [], opening = false }, hooks = {}) {
   const changed = () => hooks.changed?.()
-  const members = panel().filter((m) => m.enabled)
-  const who = opening ? [members.find((m) => m.id === 'architect') || members[0], members.find((m) => m.id === 'product-lead')].filter(Boolean) : speakers.map((id) => members.find((m) => m.id === id)).filter(Boolean)
+  const members = inRoom()
+  const chair = chairMember()
+  // Opening: the architect (or whoever else is in the room) gives the picture, then the chair.
+  const first = members.find((m) => m.id === 'architect' && m.id !== chair?.id) || members.find((m) => m.id !== chair?.id)
+  const who = opening ? [...new Set([first, chair].filter(Boolean))] : speakers.map((id) => members.find((m) => m.id === id)).filter(Boolean)
   const id = S.id
   for (const m of who) {
     if (!S || S.id !== id) return
@@ -678,8 +795,14 @@ export function boardAction({ action, board, version }, hooks = {}) {
   const s = load()
   if (!s) throw new Error('No Holodeck session is open.')
   if (action === 'show') {
-    if (!s.boards.some((b) => b.id === board)) throw new Error('That board is gone.')
+    if (board === 'stories') {
+      if (!s.stories) throw new Error('No stories have been drafted yet: press Draft stories.')
+    } else if (!s.boards.some((b) => b.id === board)) throw new Error('That board is gone.')
     S.shown = board
+  } else if (action === 'draft') {
+    if (s.busy) throw new Error('The room is busy: draft the stories when it is quiet.')
+    say('you', 'Show the stories.')
+    draftStories(hooks)
   } else if (action === 'version') {
     const b = s.boards.find((x) => x.id === board)
     if (!b || !Number.isInteger(version) || version < 0 || version >= b.versions.length) throw new Error('That version is gone.')
@@ -705,7 +828,7 @@ const WRAP_SCHEMA = {
   type: 'object',
   required: ['summary', 'decisions', 'open_questions', 'stories', 'for_heads'],
   properties: {
-    summary: { type: 'string', description: 'Two or three sentences, spoken aloud to the room: what was designed and where it landed.' },
+    summary: { type: 'string', description: 'Two or three sentences, spoken aloud to the room: what was designed and where it landed. Not the stories: the room is told those separately.' },
     decisions: { type: 'array', items: { type: 'string' } },
     open_questions: { type: 'array', items: { type: 'string' } },
     stories: {
@@ -772,8 +895,8 @@ Boards drawn: ${S.boards.map((b) => `"${b.title}" (${b.versions[b.at].why})`).jo
 The whole conversation:\n\n${transcript(200)}`
   })
   if (!need?.needed || !S) return null
-  const members = panel().filter((m) => m.enabled)
-  const m = members.find((x) => x.id === 'architect') || members[0]
+  const members = inRoom()
+  const m = members.find((x) => x.id === 'architect') || chairMember() || members[0]
   if (!m) return null
   const title = String(need.title || 'Data model').trim().slice(0, 60) || 'Data model'
   const before = S.boards.length
@@ -793,80 +916,213 @@ function attached(titles, files, texts) {
   return boards.map((b) => ({ title: b.title, file: files[b.id], text: texts.find((x) => boardByWords(x.title, [b]))?.text || b.versions[b.at].why }))
 }
 
-/** The chair (the first officer) sums up: the note, the heads' notes, the stories as proposals with their designs. */
+const tag = (topic) => `(From the Holodeck session "${topic}".)`
+
+/**
+ * The stories this session has on the Proposals, read from the Proposals themselves,
+ * so no wrap-up can lose track of them: those it carries the design of, and older ones
+ * by the session's mark in their why. Dismissed ones count too, so they come back never.
+ */
+function sessionProposals() {
+  return proposals(S.repo).filter((p) => p.source === 'holodeck' && (p.design?.session === S.id || String(p.why || '').includes(tag(S.topic))))
+}
+
+// What makes a good set of stories, for the draft and the wrap-up alike.
+const STORY_RULES = `Stories are for what the captain agreed to build; each with a short title, why, and acceptance criteria someone could check.
+
+The stories must cover the design. Go through the decisions one by one: each that needs code must be built by a story, and list it in that story's decisions. When the design changes how the system is built inside (how it stores data, its locks, how the process or its modules are laid out), that rebuild is always its own story, ordered before the feature stories that depend on it, even when the panel folded it into a feature story or a feature story's checklist already lists those parts: move them to the rebuild story and keep the feature story to what is left. Add a story for any decision no story covers, with added set true. Give each story the boards its builder needs to see.`
+
+const DRAFT_SCHEMA = {
+  type: 'object',
+  required: ['decisions', 'stories'],
+  properties: { decisions: WRAP_SCHEMA.properties.decisions, stories: WRAP_SCHEMA.properties.stories }
+}
+
+const storiesBrief = () => {
+  const items = S.stories?.items || []
+  return items.length ? items.map((x, i) => `${i + 1}. ${x.title}: ${x.why}${x.state === 'filed' || x.state === 'earlier' ? ' (already on the Proposals)' : ''}`).join('\n') : ''
+}
+
+/** The stories as the chair would file them, on the Stories tab, filed nowhere: for the captain to see and change before the wrap-up. */
+async function draftStories(hooks = {}) {
+  const changed = () => hooks.changed?.()
+  const s = load()
+  const chair = chairMember()
+  if (!s || !chair || s.busy) return
+  const id = s.id
+  S.busy = { who: chair.id, at: now(), drafting: true }
+  save()
+  changed()
+  const filed = sessionProposals().filter((p) => p.status !== 'dismissed')
+  try {
+    const out = await runModel({
+      who: chair.name,
+      model: chairModel(),
+      schema: DRAFT_SCHEMA,
+      prompt: `You are ${label(chair)}, chairing a design session in the ship's Holodeck on ${short(S.repo)} about "${S.topic}". The captain asked to see the stories as they stand: draft them, to be shown on the board. Nothing is filed yet.
+
+Boards drawn: ${S.boards.map((b) => `"${b.title}" (${b.versions[b.at].why})`).join('; ') || 'none'}.
+${storiesBrief() ? `\nThe stories you drafted before (keep them unless the conversation since changed them):\n${storiesBrief()}\n` : ''}${filed.length ? `\nAlready on the Proposals from this session: ${filed.map((p) => `"${p.title}"`).join('; ')}. Include them only if they still belong, unchanged in title.\n` : ''}
+The whole conversation:\n\n${transcript(200)}
+
+Write only what was actually said and agreed. ${STORY_RULES}`
+    })
+    if (!S || S.id !== id) return
+    const known = new Set(filed.map((p) => p.title.toLowerCase()))
+    S.stories = { at: now(), wrapped: false, items: (out.stories || []).map((x) => ({ ...cleanStory(x), state: known.has(String(x.title).toLowerCase()) ? 'earlier' : 'draft' })) }
+    S.shown = 'stories'
+    const n = S.stories.items.length
+    say(chair.id, n ? `The stories are on the board: ${n} of them, in the order to build them. Tell me what to change, or say wrap up to make them issues.` : 'Nothing is agreed enough for a story yet.')
+  } catch (error) {
+    if (!S || S.id !== id) return
+    say('computer', '', { error: String(error.message).split('\n')[0] })
+  }
+  if (S && S.id === id) {
+    S.busy = null
+    save()
+  }
+  changed()
+}
+
+const cleanStory = (x) => ({
+  title: String(x.title || '').trim(),
+  why: String(x.why || '').trim(),
+  criteria: (x.criteria || []).map(String).filter(Boolean),
+  decisions: (x.decisions || []).map(String).filter(Boolean),
+  boards: (x.boards || []).map(String).filter(Boolean),
+  added: Boolean(x.added)
+})
+
+/** The chair's model: the one they talk with, unless that is the quick one, which is not enough to write the note. */
+function chairModel() {
+  const m = chairMember()?.model
+  return m && m !== 'claude-haiku-5-5' ? m : 'claude-sonnet-5-5'
+}
+
+/** The chair sums up: the note, the heads' notes (quietly), the stories as proposals with their designs. */
 async function wrapUp(hooks = {}) {
   const changed = () => hooks.changed?.()
   const s = load()
-  if (!s || s.busy?.who === 'chair') return
+  const chair = chairMember()
+  if (!s || !chair || s.busy?.wrapping) return
   const id = s.id
-  S.busy = { who: 'chair', at: now() }
-  save()
-  changed()
-  const chair = getAgent('crew-lead')
-  const members = panel()
-  // Stories an earlier wrap-up of this session already put on the Proposals: not to be added twice.
-  const filed = [...new Set([...(S.filed || []), ...(S.wrap?.stories || [])])]
-  const model = chair?.model && chair.model !== 'claude-haiku-5-5' ? chair.model : 'claude-sonnet-5-5'
+  const busy = () => {
+    S.busy = { who: chair.id, at: now(), wrapping: true }
+    save()
+    changed()
+  }
+  busy()
+  const members = inRoom()
+  const model = chairModel()
   try {
     const drew = await drawDataModel(model, hooks)
     if (!S || S.id !== id) return
-    S.busy = { who: 'chair', at: now() }
-    save()
-    changed()
+    busy()
+    // What this session already has on the Proposals, from the Proposals: never added twice.
+    const mine = sessionProposals()
+    const filed = mine.filter((p) => p.status !== 'dismissed').map((p) => p.title)
+    const dismissed = mine.filter((p) => p.status === 'dismissed').map((p) => p.title)
     const out = await runModel({
-      who: 'The chair',
+      who: chair.name,
       model,
       schema: WRAP_SCHEMA,
-      prompt: `You chaired a design session in the ship's Holodeck on ${short(S.repo)} about "${S.topic}". Sum it up for the captain.
+      prompt: `You are ${label(chair)}, and you chaired a design session in the ship's Holodeck on ${short(S.repo)} about "${S.topic}". Sum it up for the captain.
 
-The panel and the heads they work under: ${members.map((m) => `${label(m)} (${HEADS[m.head]}, head id ${m.head})`).join('; ')}.
+The people in the room and the heads they work under: ${members.map((m) => `${label(m)} (${HEADS[m.head]}, head id ${m.head})`).join('; ')}.
 
 Boards drawn, with each one's latest drawing:\n\n${boardsWithHtml()}
-
+${storiesBrief() ? `\nThe stories as last drafted on the board for the captain (keep them unless the conversation since changed them):\n${storiesBrief()}\n` : ''}
 The whole conversation:\n\n${transcript(200)}
 
-Write only what was actually said and agreed. Stories are for what the captain agreed to build; each with a short title, why, and acceptance criteria someone could check.
+Write only what was actually said and agreed. The summary is about the design: what was designed and where it landed. Do not count, list or announce stories in it: the room is told what was filed separately.
 
-The stories must cover the design. Go through your decisions one by one: each that needs code must be built by a story, and list it in that story's decisions. When the design changes how the system is built inside (how it stores data, its locks, how the process or its modules are laid out), that rebuild is its own story, ordered before the feature stories that depend on it, even if the panel folded it into a feature story; then keep the feature story to what is left. Add a story for any decision no story covers, with added set true. Give each story the boards its builder needs to see.
+${STORY_RULES}
 
 Describe every board in boards_text, from its drawing.${filed.length ? `
 
-This session was wrapped up before, and these stories are already on the Proposals: ${filed.map((t) => `"${t}"`).join('; ')}. Do not list them again, even reworded; list only stories agreed since that are not among them, or needed to cover a decision none of them covers. Give each of the filed ones its decisions and boards in attach.` : ''}`
+These stories from this session are already on the Proposals: ${filed.map((t) => `"${t}"`).join('; ')}. Do not list them again, even reworded; list only stories that are not among them. Give every one of them its decisions and boards in attach.` : ''}${dismissed.length ? `\n\nThe captain dismissed these, so do not propose them again: ${dismissed.map((t) => `"${t}"`).join('; ')}.` : ''}`
     })
     if (!S || S.id !== id) return
     const { file, dir, files } = writeNote(out)
     const texts = out.boards_text || []
     const designFor = (x) => ({ session: S.id, topic: S.topic, date: S.startedAt.slice(0, 10), note: dir, decisions: (x.decisions || []).map(String).filter(Boolean), boards: attached(x.boards, files, texts) })
-    const added = out.stories?.length ? addProposals(S.repo, out.stories.map((x) => ({ title: x.title, why: `${x.why} (From the Holodeck session "${S.topic}".)`, criteria: x.criteria, design: designFor(x) })), 'holodeck', filed) : []
+    const stories = (out.stories || []).map(cleanStory).filter((x) => x.title)
+    const added = stories.length ? addProposals(S.repo, stories.map((x) => ({ title: x.title, why: `${x.why} ${tag(S.topic)}`, criteria: x.criteria, design: designFor(x) })), 'holodeck', filed) : []
     const fresh = new Set(added.map((p) => p.title))
-    const extra = (out.stories || []).filter((x) => x.added && fresh.has(x.title)).map((x) => x.title)
-    // Only stories this session filed before: attachDesign matches open proposals by title.
-    const reattached = filed.length ? attachDesign(S.repo, (out.attach || []).filter((x) => !fresh.has(x.title)).map((x) => ({ title: x.title, design: designFor(x) }))) : []
-    S.filed = [...filed, ...added.map((p) => p.title)]
+    const extra = stories.filter((x) => x.added && fresh.has(x.title)).map((x) => x.title)
+    // Every story of this session that is still open gets the design: those listed in attach,
+    // and those the model listed again although they were filed (added skipped them).
+    const again = [...stories.filter((x) => !fresh.has(x.title)), ...(out.attach || [])] // attach last: what it names wins
+    const reattached = attachDesign(S.repo, again.map((x) => ({ title: x.title, design: designFor(x) })))
+    S.filed = [...new Set([...filed, ...added.map((p) => p.title)])]
+    // The heads are told, on the crew board, without a word said: only the room talks here.
     for (const h of out.for_heads || []) {
       if (!(h.head in HEADS) || !String(h.says || '').trim()) continue
       try {
-        postNote({ from: h.head, to: 'you', kind: 'finding', repo: S.repo, says: `From the Holodeck session "${S.topic}": ${h.says}`.slice(0, 1000) })
+        postNote({ from: h.head, to: 'you', kind: 'finding', repo: S.repo, says: `From the Holodeck session "${S.topic}": ${h.says}`.slice(0, 1000), quiet: true })
       } catch {}
     }
+    // Written up in the room is approved: every story of this session still waiting on the
+    // Proposals becomes a GitHub issue now, in the order to build them, with its design.
+    // Not queued: the pipeline starts on them when you queue them.
+    if (S.id !== id) return
+    const order = [...added.map((p) => p.id), ...sessionProposals().filter((p) => p.status === 'open' && !fresh.has(p.title)).map((p) => p.id)]
+    const made = [] // { id, issue, url } or { id, error }
+    for (const pid of order) {
+      if (!approver) break
+      try {
+        const done = await approver(S.repo, pid)
+        made.push({ id: pid, issue: done.issue, url: done.url })
+      } catch (error) {
+        made.push({ id: pid, error: String(error.message).split('\n')[0].slice(0, 200) })
+      }
+      if (!S || S.id !== id) return
+    }
+    // The Stories tab: each story of this session, and what became of it.
+    const now_ = new Set(made.filter((x) => x.issue).map((x) => x.id))
+    const failed = made.filter((x) => x.error)
+    const ours = sessionProposals().filter((p) => p.status !== 'dismissed')
+    const item = (p) => ({
+      title: p.title,
+      why: String(p.why || '').replace(tag(S.topic), '').trim(),
+      criteria: p.criteria || [],
+      decisions: p.design?.decisions || [],
+      boards: (p.design?.boards || []).map((b) => b.title),
+      added: stories.some((x) => x.added && x.title === p.title),
+      state: p.status === 'approved' ? 'issue' : 'waiting',
+      issue: p.issue || null,
+      url: p.url || '',
+      earlier: !fresh.has(p.title) && !now_.has(p.id)
+    })
+    S.stories = { at: now(), wrapped: true, items: [...order.map((pid) => ours.find((p) => p.id === pid)).filter(Boolean), ...ours.filter((p) => !order.includes(p.id))].map(item) }
     S.wrap = { at: now(), file, summary: out.summary, decisions: out.decisions || [], open: out.open_questions || [], stories: added.map((p) => p.title), heads: (out.for_heads || []).map((h) => HEADS[h.head]).filter(Boolean) }
     const story = (n) => `${n} ${n === 1 ? 'story' : 'stories'}`
+    const issues = made.filter((x) => x.issue).map((x) => `#${x.issue}`)
+    const titleOf = (pid) => ours.find((p) => p.id === pid)?.title || 'a story'
+    // What was filed is said from what was done, not from what the model thought it would do.
     say(
-      'chair',
+      chair.id,
       [
         out.summary,
-        added.length ? `${story(added.length)} ${added.length === 1 ? 'is' : 'are'} waiting for you on ${short(S.repo)}'s Proposals, with the boards they need.` : '',
+        issues.length
+          ? `${story(issues.length)} ${issues.length === 1 ? 'is' : 'are'} now ${issues.length === 1 ? 'an issue' : 'issues'} on ${short(S.repo)}: ${issues.join(', ')}, with the boards they need. They are not queued; queue them when you want the pipeline to start.`
+          : approver
+            ? 'No new stories: everything agreed is already an issue.'
+            : added.length
+              ? `${story(added.length)} ${added.length === 1 ? 'is' : 'are'} on ${short(S.repo)}'s Proposals.`
+              : '',
+        failed.length ? `${failed.map((x) => `"${titleOf(x.id)}"`).join(' and ')} stayed on the Proposals: ${failed[0].error}` : '',
         extra.length ? `I added ${extra.map((t) => `"${t}"`).join(' and ')}, to cover ${extra.length === 1 ? 'a decision no story covered' : 'decisions no story covered'}.` : '',
         drew ? `The ${drew.toLowerCase()} is on the board and goes with them.` : '',
-        reattached.length ? `The design is attached to the ${story(reattached.length)} filed before.` : '',
-        'The note is saved.'
+        reattached.length ? `The design went with the ${story(reattached.length)} filed before.` : ''
       ]
         .filter(Boolean)
         .join(' ')
     )
+    say('computer', 'The design note is saved. The stories are on the Stories tab.')
   } catch (error) {
     if (!S || S.id !== id) return
-    say('chair', '', { error: String(error.message).split('\n')[0] })
+    say('computer', '', { error: String(error.message).split('\n')[0] })
   }
   if (S && S.id === id) {
     S.busy = null
