@@ -68,6 +68,34 @@ test('PyPI and the Go proxy are read too', async () => {
   assert.equal((await checkPackage(parseRequest('go:github.com/google/uuid'), { now: NOW, fetcher: go.fetcher })).version, 'v1.6.0')
 })
 
+test('Go: the newest real version is picked from a long, unordered list, and an asked-for one is found', async () => {
+  // As github.com/mattn/go-sqlite3: 70 v1 tags in no order, then old +incompatible v2 tags the proxy does not stand behind.
+  const v1 = Array.from({ length: 70 }, (_, i) => `v1.14.${i}`).sort(() => 0.5 - Math.random())
+  const list = [...v1, 'v2.0.0+incompatible', 'v2.0.3+incompatible', 'v1.15.0-pre'].join('\n')
+  const infos = Object.fromEntries([...v1, 'v2.0.3+incompatible'].map((v) => [`/@v/${v}.info`, { Version: v, Time: ago(v === 'v1.14.69' ? 2 : 100) }]))
+  const go = fake({ '/@v/list': list, '/@latest': { Version: 'v1.14.69' }, ...infos })
+  const pick = await checkPackage(parseRequest('go:github.com/mattn/go-sqlite3'), { now: NOW, fetcher: go.fetcher })
+  assert.equal(pick.version, 'v1.14.68') // v1.14.69 is too new; never v2.0.3+incompatible
+  assert.ok(go.calls.filter((url) => url.endsWith('.info')).length <= 30)
+  for (const asked of ['v1.14.3', '1.14.3']) {
+    assert.equal((await checkPackage(parseRequest(`go:github.com/mattn/go-sqlite3@${asked}`), { now: NOW, fetcher: go.fetcher })).version, 'v1.14.3')
+  }
+  const none = await checkPackage(parseRequest('go:github.com/mattn/go-sqlite3@v1.14.99'), { now: NOW, fetcher: go.fetcher })
+  assert.match(none.why, /has no version v1\.14\.99/)
+})
+
+test('Go: a version needing a newer Go than the box has is passed over, or refused when asked for', async () => {
+  const go = fake({
+    '/@v/list': 'v1.0.0\nv1.1.0\nv1.2.0\n',
+    '/@v/v1.0.0.info': { Time: ago(300) }, '/@v/v1.1.0.info': { Time: ago(200) }, '/@v/v1.2.0.info': { Time: ago(100) },
+    '/@v/v1.0.0.mod': 'module m\n\ngo 1.22\n', '/@v/v1.1.0.mod': 'module m\n\ngo 1.24.5\n', '/@v/v1.2.0.mod': 'module m\n\ngo 1.26.0\n'
+  })
+  const opts = { now: NOW, fetcher: go.fetcher, goVersion: '1.24' }
+  assert.equal((await checkPackage(parseRequest('go:example.com/m'), opts)).version, 'v1.1.0')
+  assert.match((await checkPackage(parseRequest('go:example.com/m@v1.2.0'), opts)).why, /needs Go 1\.26\.0; the box has Go 1\.24/)
+  assert.equal((await checkPackage(parseRequest('go:example.com/m'), { ...opts, goVersion: '' })).version, 'v1.2.0') // not known: not checked
+})
+
 test('install commands never run install scripts, and a reading agent installs only for its run', () => {
   assert.deepEqual(installCommand({ kind: 'npm', name: 'x' }, '1.0.0'), ['npm', 'install', '--ignore-scripts', '--save-exact', 'x@1.0.0'])
   assert.deepEqual(installCommand({ kind: 'npm', name: 'x' }, '1.0.0', { forRun: true }), ['npm', 'install', '--no-save', '--ignore-scripts', 'x@1.0.0'])
