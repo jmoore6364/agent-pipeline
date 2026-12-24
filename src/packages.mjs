@@ -44,7 +44,7 @@ async function getText(url, fetcher) {
 }
 
 /** Every published version with when it was published: [{ version, at }], or null when the package does not exist. */
-async function versionsOf({ kind, name }, fetcher) {
+async function versionsOf({ kind, name, version: asked }, fetcher) {
   if (kind === 'npm') {
     const doc = await getJson(`https://registry.npmjs.org/${name.replace('/', '%2F')}`, fetcher)
     if (!doc?.versions) return null
@@ -57,15 +57,33 @@ async function versionsOf({ kind, name }, fetcher) {
       .filter(([, files]) => files.length)
       .map(([version, files]) => ({ version, at: Math.min(...files.map((f) => Date.parse(f.upload_time_iso_8601 || f.upload_time) || Infinity)), deprecated: files.every((f) => f.yanked) }))
   }
-  // Go: the module proxy lists versions, and says when each was published.
+  // Go: the module proxy lists versions (in no set order), and says when each was published.
   const escaped = name.replace(/[A-Z]/g, (c) => `!${c.toLowerCase()}`)
-  const list = await getText(`https://proxy.golang.org/${escaped}/@v/list`, fetcher)
+  const base = `https://proxy.golang.org/${escaped}/@v/`
+  const list = await getText(`${base}list`, fetcher)
   if (list === null) return null
   const versions = list.split('\n').map((v) => v.trim()).filter(Boolean)
+  const infoOf = async (version) => {
+    const info = await getJson(`${base}${version}.info`, fetcher)
+    return info && { version: info.Version || version, at: Date.parse(info.Time) || 0, deprecated: false }
+  }
+  if (asked) {
+    // Asked for one: look it up, however long the list.
+    const wanted = asked.startsWith('v') ? asked : `v${asked}`
+    const found = versions.includes(wanted) ? await infoOf(wanted) : null
+    return found ? [found] : versions.map((version) => ({ version, at: 0, deprecated: false }))
+  }
+  // The newest the proxy stands behind: @latest leaves out retracted versions.
+  const latest = (await getJson(`https://proxy.golang.org/${escaped}/@latest`, fetcher))?.Version
+  const plain = (v) => !v.endsWith('+incompatible')
+  const usable = versions
+    .filter((v) => !latest || newer(v, latest) <= 0) // above @latest: retracted
+    .filter((v) => (latest && !plain(latest)) || plain(v) || !versions.some(plain)) // old +incompatible tags of a module that moved on
+    .sort((a, b) => newer(b, a))
   const out = []
-  for (const version of versions.slice(-30)) {
-    const info = await getJson(`https://proxy.golang.org/${escaped}/@v/${version}.info`, fetcher)
-    if (info) out.push({ version, at: Date.parse(info.Time) || 0, deprecated: false })
+  for (const version of usable.slice(0, 30)) {
+    const info = await infoOf(version)
+    if (info) out.push(info)
   }
   return out
 }
@@ -86,6 +104,15 @@ function newer(a, b) {
   return 0
 }
 
+/** For a Go module with a `go` line newer than the box's Go: that version, else ''. */
+async function goNeeded({ kind, name }, version, goVersion, fetcher) {
+  if (kind !== 'go' || !goVersion) return ''
+  const escaped = name.replace(/[A-Z]/g, (c) => `!${c.toLowerCase()}`)
+  const mod = await getText(`https://proxy.golang.org/${escaped}/@v/${version}.mod`, fetcher).catch(() => null)
+  const needs = mod?.match(/^go\s+(\d+\.\d+(?:\.\d+)?)/m)?.[1]
+  return needs && newer(needs, goVersion) > 0 && !needs.startsWith(`${goVersion}.`) ? needs : ''
+}
+
 async function knownFlaws({ kind, name }, version, fetcher) {
   const res = await fetcher('https://api.osv.dev/v1/query', {
     method: 'POST',
@@ -102,7 +129,7 @@ async function knownFlaws({ kind, name }, version, fetcher) {
  * Applies the rules. Returns { ok: true, version, why } with the version to install,
  * or { ok: false, why } saying what stopped it. `now` and `fetcher` are for tests.
  */
-export async function checkPackage(request, { minDays = 7, now = Date.now(), fetcher = fetch } = {}) {
+export async function checkPackage(request, { minDays = 7, now = Date.now(), fetcher = fetch, goVersion = '' } = {}) {
   const { kind, name, version: wanted } = request
   let versions
   try {
@@ -119,9 +146,15 @@ export async function checkPackage(request, { minDays = 7, now = Date.now(), fet
     pick = versions.find((v) => v.version === wanted || v.version === `v${wanted}` || `v${v.version}` === wanted)
     if (!pick) return { ok: false, why: `${name} has no version ${wanted}.` }
     if (!old(pick)) return { ok: false, why: `${name}@${pick.version} was published ${Math.max(0, Math.floor((now - pick.at) / DAY))} day(s) ago; the rules need ${minDays}. Ask for an older version.` }
+    const needs = await goNeeded(request, pick.version, goVersion, fetcher)
+    if (needs) return { ok: false, why: `${name}@${pick.version} needs Go ${needs}; the box has Go ${goVersion}. Ask for an older version.` }
   } else {
     const candidates = versions.filter((v) => old(v) && !v.deprecated && !isPre(v.version)).sort((a, b) => newer(b.version, a.version))
     pick = candidates[0]
+    // Go: the newest that builds with the box's Go, not one `go get` would refuse.
+    let tooNew = 0
+    while (pick && tooNew < 10 && (await goNeeded(request, pick.version, goVersion, fetcher))) pick = candidates[++tooNew]
+    if (!pick && tooNew) return { ok: false, why: `The newest versions of ${name} need a newer Go than the box's Go ${goVersion}. Ask for an older version, or raise the Go in box.image.` }
     if (!pick) {
       const stable = versions.filter((v) => old(v) && !isPre(v.version))
       return { ok: false, why: stable.length && stable.every((v) => v.deprecated) ? `Every version of ${name} is deprecated or yanked. Find what replaced it.` : `${name} has no stable version older than ${minDays} days.` }

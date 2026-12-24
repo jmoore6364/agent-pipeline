@@ -40,6 +40,10 @@ const REGISTRIES = [
   'index.crates.io', 'static.crates.io'
 ]
 
+/** Go modules: the gate fetches them from GO_PROXY, and follows its redirects only into GO_FILES, the proxy's own bucket. */
+export const GO_PROXY = 'https://proxy.golang.org'
+export const GO_FILES = 'https://storage.googleapis.com/proxy-golang-org-prod/'
+
 const sleep = (ms) => new Promise((done) => setTimeout(done, ms))
 const sha = (text) => createHash('sha256').update(text).digest('hex')
 
@@ -327,7 +331,7 @@ async function openModelGate(box, shared) {
     await close()
     throw error
   }
-  return { kind: 'models', network, close, env: { OLLAMA_HOST: 'http://ollama:11434', NO_PROXY: 'ollama', no_proxy: 'ollama' } }
+  return { kind: 'models', network, close, env: { OLLAMA_HOST: 'http://ollama:11434', NO_PROXY: 'gate,ollama', no_proxy: 'gate,ollama' } }
 }
 
 /** Opens the way to the package registries. Returns { kind, network, env, close }; close gives the hosts it refused. */
@@ -351,7 +355,8 @@ async function openGate(box) {
     await mustDocker([
       'run', '-d', '--name', gate, '--label', `${LABEL}=1`, '--network', network, '--network-alias', 'gate',
       '--user', USER, '--read-only', '--cap-drop', 'ALL', '--security-opt', 'no-new-privileges', '--memory', '128m',
-      '-e', `ALLOW=${box.registries.join(',')}`, GATE_IMAGE, 'node', '-e', readFileSync(GATE_SCRIPT, 'utf8')
+      '-e', `ALLOW=${box.registries.join(',')}`, '-e', `GO_UPSTREAM=${GO_PROXY}`, '-e', `GO_FILES=${GO_FILES}`,
+      GATE_IMAGE, 'node', '-e', readFileSync(GATE_SCRIPT, 'utf8')
     ])
     await mustDocker(['network', 'connect', 'bridge', gate])
     for (let i = 0; !/^ready$/m.test((await docker(['logs', gate])).out); i++) {
@@ -363,7 +368,8 @@ async function openGate(box) {
     throw error
   }
   const url = 'http://gate:3128'
-  return { kind: 'hosts', network, close, env: { HTTPS_PROXY: url, HTTP_PROXY: url, https_proxy: url, http_proxy: url } }
+  // Go fetches modules from the gate itself (see box-gate.cjs), and checks them against sum.golang.org.
+  return { kind: 'hosts', network, close, env: { HTTPS_PROXY: url, HTTP_PROXY: url, https_proxy: url, http_proxy: url, GOPROXY: `${url}/go`, NO_PROXY: 'gate,ollama', no_proxy: 'gate,ollama' } }
 }
 
 // ---------------------------------------------------------------- running a command
@@ -554,7 +560,7 @@ async function addPackage(box, specs) {
     console.error(`[box] ${error.message}`)
     return 2
   }
-  const verdict = await checkPackage(request, { minDays: box.packageAgeDays ?? 7 })
+  const verdict = await checkPackage(request, { minDays: box.packageAgeDays ?? 7, goVersion: box.image.match(/^golang:(\d+\.\d+)/)?.[1] || '' })
   if (!verdict.ok) {
     console.error(`[box] Refused: ${verdict.why}`)
     note(`Refused ${request.kind}:${request.name}${request.version ? `@${request.version}` : ''}: ${verdict.why}`)
