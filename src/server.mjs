@@ -1783,7 +1783,7 @@ async function handle(method, url, body) {
     case 'POST /api/holodeck/say':
       return hearHolo(String(body.text || ''), { changed: pushState })
     case 'POST /api/holodeck/board':
-      return boardAction({ action: body.action, board: body.board, version: body.version }, { changed: pushState })
+      return boardAction({ action: body.action, board: body.board, version: body.version, item: body.item }, { changed: pushState })
     case 'POST /api/holodeck/past': {
       // Open a past session read-only, resume it, or close it; by id, or found by system and topic.
       const id = body.id || (body.action === 'close' ? null : findPast({ repo: body.repo, topic: body.topic }).id)

@@ -24,8 +24,14 @@ test('a board becomes one SVG with its styles inside, sized for the wall', () =>
   const html = '<!doctype html><html><head><style>.t{fill:#5CD6FF}</style></head><body><svg viewBox="0 0 1600 900" width="100%" height="100%"><text class="t">Orders</text></svg></body></html>'
   const svg = svgOf(html, 2048, 1152)
   assert.match(svg, /^<svg width="2048" height="1152" xmlns="http:\/\/www.w3.org\/2000\/svg" viewBox="0 0 1600 900">/)
-  assert.match(svg, /<style>\.t\{fill:#5CD6FF\}<\/style><text class="t">Orders<\/text><\/svg>$/)
+  assert.match(svg, /<style><!\[CDATA\[\.t\{fill:#5CD6FF\}\]\]><\/style><text class="t">Orders<\/text><\/svg>$/)
   assert.equal(svgOf('<html><body><p>No drawing</p></body></html>'), null)
+  // CSS with an & in it (a comment, a name) still makes an SVG that loads.
+  assert.match(svgOf('<style>/* Spike & Slate */</style><svg></svg>'), /<!\[CDATA\[\/\* Spike & Slate \*\/\]\]>/)
+  // The first drawing whole, with the SVGs inside it; later ones and live HTML left out.
+  const nested = svgOf('<svg><g><svg><rect/></svg></g><foreignObject><div><svg><circle/></svg></div></foreignObject></svg><p>after</p><svg><path/></svg>')
+  assert.match(nested, /<g><svg><rect\/><\/svg><\/g><\/svg>$/)
+  assert.doesNotMatch(nested, /foreignObject|circle|path|after/)
   assert.equal(svgOf(''), null)
 })
 

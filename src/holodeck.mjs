@@ -27,6 +27,7 @@ import { MODELS, board as crewBoard, getAgent, postNote, slug } from './crew.mjs
 import { addProposals, attachDesign, proposals } from './knowledge.mjs'
 import { stripWake } from './command.mjs'
 import { closest, flat } from './hearing.mjs'
+import { shelfByWords, shelfFor, shelfItem } from './shelf.mjs'
 
 export const HOLO_DIR = path.join(HOME, 'holodeck')
 const PANEL_FILE = path.join(HOLO_DIR, 'panel.json')
@@ -249,6 +250,7 @@ export function holoState() {
       chair: chairOf(s),
       stories: s.stories || null,
       epic: s.epic || null,
+      shelf: shelfFor(s.repo).map(({ id, title, about, syncedAt }) => ({ id, title, about, syncedAt })),
       startedAt: s.startedAt,
       busy: s.busy,
       drawing: s.drawing,
@@ -398,6 +400,8 @@ const SHOW = /^(?:show|open|switch to|go to|bring up|pull up)(?: me)?(?: the)? (
 const STORIES = /\b(show|draft|write( up)?|list|see|put up|redo|redraft|update)( me)?( the| our)?( draft)? stories\b/
 // "Bring Juno in", "Theo can go", "make Iris chair".
 const BRING = /^(?:bring|invite|call|add) (.+?) (?:in|back|back in|into the (?:room|session)|to the (?:room|session))$/
+// "Put up Spike & Slate", "put the Spike and Slate design system on the board".
+const PUT = /^(?:put up|put|get|bring|pull)(?: me)?(?: up)?(?: the| our| my)? (.+?)(?: up)?(?: on the (?:board|screen|wall))?$/
 const SEND = /^(?:send (.+?) out|(.+?) can (?:go|leave)|let (.+?) go)$/
 const CHAIR = /^(?:make (.+?) (?:the )?chair|(.+?) (?:is|will be|can be) (?:the )?chair|(.+?) chairs?(?: this| the session)?)$/
 
@@ -485,6 +489,17 @@ export async function hearHolo(raw, hooks = {}) {
       } else setRoom({ room: ids.includes(who.id) ? ids : [...ids, who.id], chair: who.id }, hooks)
       const chair = chairMember()
       say('computer', `In the room: ${inRoom().map((x) => x.call || x.name).join(', ')}. ${chair.call || chair.name} chairs.`)
+      changed()
+      return { said: '' }
+    }
+  }
+  // Something from the shelf: the captain's own design artifacts, put up as they are.
+  if ((m = SHOW.exec(t) || PUT.exec(t)) && short_(t, 12)) {
+    const item = shelfByWords(m[1], s.repo)
+    if (item) {
+      say('you', text)
+      const b = putUp(item, 'computer')
+      say('computer', `"${b.title}" is on the board, from the shelf.`)
       changed()
       return { said: '' }
     }
@@ -660,10 +675,23 @@ function headBrief(m) {
 
 const transcript = (n = 30) => S.messages.slice(-n).map((x) => `${whoName(x.from)}: ${x.text}`).join('\n\n')
 
+// A board as the panel reads it: a drawing's HTML, or an item from the shelf in words.
+const boardContent = (b, n = 12000) => {
+  const v = b.versions[b.at]
+  return v.text ? `It is the captain's own "${b.title}", from the shelf (not drawn here; do not redraw it). In words:\n${v.text.slice(0, n)}` : `Its HTML, which you can read to see what it shows:\n${v.html.slice(0, n)}`
+}
+
+// What is on the shelf for this system, for the panel to ask for by title.
+function shelfBrief() {
+  const items = shelfFor(S.repo)
+  if (!items.length) return ''
+  return `\nOn the shelf, the captain's own design artifacts, ready to go on the board as they are: ${items.map((x) => `"${x.title}"${x.about ? ` (${x.about})` : ''}`).join('; ')}. When one bears on what is being designed, ask for it with draw_board, giving its title exactly; it goes up as it is, so never redraw it. Hold new drawings to it.`
+}
+
 function boardsBrief() {
-  if (!S.boards.length) return 'The board is empty: nothing has been drawn yet.'
+  if (!S.boards.length) return `The board is empty: nothing has been drawn yet.${shelfBrief()}`
   const shown = S.boards.find((b) => b.id === S.shown)
-  return `Boards so far: ${S.boards.map((b) => `"${b.title}" (version ${b.at + 1} of ${b.versions.length})`).join(', ')}.${shown ? `\nOn the board now, "${shown.title}". Its HTML, which you can read to see what it shows:\n${shown.versions[shown.at].html.slice(0, 12000)}` : ''}${S.proposal ? `\nWaiting for the captain's yes: ${whoName(S.proposal.by)}'s drawing "${S.proposal.title}" (${S.proposal.why}).` : ''}`
+  return `Boards so far: ${S.boards.map((b) => `"${b.title}" (version ${b.at + 1} of ${b.versions.length})`).join(', ')}.${shown ? `\nOn the board now, "${shown.title}". ${boardContent(shown)}` : ''}${S.proposal ? `\nWaiting for the captain's yes: ${whoName(S.proposal.by)}'s drawing "${S.proposal.title}" (${S.proposal.why}).` : ''}${shelfBrief()}`
 }
 
 function talkPrompt(m, { opening, others }) {
@@ -760,6 +788,13 @@ const DRAW_RULES = `The drawing is shown on a large dark screen, in a sealed fra
 /** Draws a board (or a new version of one) in the background; it waits for the captain's yes unless the board was empty. */
 async function draw(m, title, change, { direct = false, keepTitle = false, said = '' } = {}, hooks = {}) {
   const changed = () => hooks.changed?.()
+  const onShelf = shelfByWords(title, S.repo)
+  if (onShelf) {
+    const b = putUp(onShelf, m.id)
+    say(m.id, `I've put ${b.title} up, from the shelf.`, { board: true })
+    changed()
+    return
+  }
   const id = S.id
   S.drawing = { by: m.id, title, at: now() }
   save()
@@ -801,6 +836,28 @@ ${existing ? `The board as it is now (change it; keep what still holds):\n${exis
   changed()
 }
 
+/**
+ * Puts an item from the shelf on the board, as it is: a board of its own, or a new version of
+ * it when the shelf's copy changed since it went up. It carries its words, which the panel
+ * reads in place of the page, and which go with the stories into the issues.
+ */
+function putUp(item, by) {
+  const full = shelfItem(item.id)
+  if (!full?.html) throw new Error(`"${item.title}" is missing from the shelf.`)
+  const version = { html: full.html, text: full.text, by, why: `From the shelf: ${full.about || full.title}${full.url ? ` (${full.url})` : ''}`, at: now() }
+  let b = S.boards.find((x) => x.shelf === full.id)
+  if (!b) {
+    b = { id: newId(), title: full.title, shelf: full.id, versions: [version], at: 0 }
+    S.boards.push(b)
+  } else if (b.versions[b.at].html !== full.html) {
+    b.versions = [...b.versions.slice(0, b.at + 1), version]
+    b.at = b.versions.length - 1
+  }
+  S.shown = b.id
+  save()
+  return b
+}
+
 /** Puts the waiting drawing on the board, as a new board or a new version of one. */
 function applyProposal() {
   const p = S.proposal
@@ -821,7 +878,7 @@ function applyProposal() {
 }
 
 /** The captain picks a board, a version, or answers a drawing from the page. */
-export function boardAction({ action, board, version }, hooks = {}) {
+export function boardAction({ action, board, version, item: shelfId }, hooks = {}) {
   const s = load()
   if (!s) throw new Error('No Holodeck session is open.')
   if (action === 'show') {
@@ -843,6 +900,12 @@ export function boardAction({ action, board, version }, hooks = {}) {
     // Said for the record, so the panel and the wrap-up know it went up.
     say('you', `Yes, put "${s.proposal.title}" on the board.`)
     applyProposal()
+  } else if (action === 'shelf') {
+    const item = shelfFor(s.repo).find((x) => x.id === shelfId)
+    if (!item) throw new Error('That is not on the shelf.')
+    say('you', `Put up "${item.title}".`)
+    const b = putUp(item, 'computer')
+    say('computer', `"${b.title}" is on the board, from the shelf.`)
   } else if (action === 'reject') {
     if (s.proposal) say('you', `Leave "${s.proposal.title}" off the board.`)
     S.proposal = null
@@ -915,7 +978,7 @@ const NEED_SCHEMA = {
 const DATA_BOARD = /\b(data ?model|erd|schema|tables?|entities|database)\b/i
 
 const boardsWithHtml = () =>
-  S.boards.map((b) => `"${b.title}" (${b.versions.length} version${b.versions.length === 1 ? '' : 's'}; latest: ${b.versions[b.at].why}). Its drawing:\n${b.versions[b.at].html.slice(0, 12000)}`).join('\n\n') || 'none'
+  S.boards.map((b) => `"${b.title}" (${b.versions.length} version${b.versions.length === 1 ? '' : 's'}; latest: ${b.versions[b.at].why}). ${b.versions[b.at].text ? `From the shelf, in words:\n${b.versions[b.at].text.slice(0, 12000)}` : `Its drawing:\n${b.versions[b.at].html.slice(0, 12000)}`}`).join('\n\n') || 'none'
 
 /** Before the stories are written: a design that stores data gets its data model drawn, if nobody drew one. */
 async function drawDataModel(model, hooks) {
@@ -949,7 +1012,8 @@ function attached(titles, files, texts) {
   }
   // A story with no board named still gets the picture of the whole design.
   const boards = picked.length ? picked : S.boards
-  return boards.map((b) => ({ title: b.title, file: files[b.id], text: texts.find((x) => boardByWords(x.title, [b]))?.text || b.versions[b.at].why }))
+  // A shelf item goes in its own words (its rules and tokens), not as described by the chair.
+  return boards.map((b) => ({ title: b.title, file: files[b.id], text: b.versions[b.at].text?.slice(0, 20000) || texts.find((x) => boardByWords(x.title, [b]))?.text || b.versions[b.at].why }))
 }
 
 const tag = (topic) => `(From the Holodeck session "${topic}".)`

@@ -42,7 +42,9 @@ export const walkAt = (t) => {
  * an image it runs no scripts and loads nothing, like the sealed frame on the flat screen.
  */
 export function svgOf(html, w = 2048, h = 1152) {
-  const svg = /<svg\b[\s\S]*<\/svg>/i.exec(String(html || ''))?.[0]
+  // Live HTML inside the drawing (a foreignObject) cannot be painted onto the 3D board, so
+  // it is left out there; what is drawn under it shows instead.
+  const svg = firstSvg(String(html || ''))?.replace(/<foreignObject\b[\s\S]*?<\/foreignObject\s*>/gi, '')
   if (!svg) return null
   const outside = String(html).replace(svg, '')
   const styles = [...outside.matchAll(/<style[^>]*>([\s\S]*?)<\/style>/gi)].map((m) => m[1]).join('\n')
@@ -50,7 +52,23 @@ export function svgOf(html, w = 2048, h = 1152) {
   let tag = open.replace(/\s(width|height)\s*=\s*("[^"]*"|'[^']*'|\S+)/gi, '')
   if (!/\sxmlns\s*=/.test(tag)) tag = tag.replace(/^<svg/i, '<svg xmlns="http://www.w3.org/2000/svg"')
   tag = tag.replace(/^<svg/i, `<svg width="${w}" height="${h}"`)
-  return tag + (styles ? `<style>${styles}</style>` : '') + svg.slice(open.length)
+  // As CDATA: the page's CSS may hold an & or a <, which an SVG (XML) would not load with.
+  return tag + (styles ? `<style><![CDATA[${styles.replace(/]]>/g, ']]]]><![CDATA[>')}]]></style>` : '') + svg.slice(open.length)
+}
+
+/** The first whole <svg>…</svg> in the text, counting the ones inside it; null when there is none. */
+function firstSvg(text) {
+  const start = text.search(/<svg\b/i)
+  if (start < 0) return null
+  const tags = /<svg\b|<\/svg\s*>/gi
+  tags.lastIndex = start
+  let depth = 0
+  let m
+  while ((m = tags.exec(text))) {
+    depth += m[0][1] === '/' ? -1 : 1
+    if (depth === 0) return text.slice(start, m.index + m[0].length)
+  }
+  return null
 }
 
 /**
