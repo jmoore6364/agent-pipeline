@@ -3,12 +3,17 @@
 // cannot reach claude.ai artifacts, so a Claude Code session copies them here ("sync the
 // shelf"), with `agent-pipeline shelf add`.
 //
-// Each item is a folder under ~/.agent-pipeline/holodeck/shelf/<id>/:
-//   item.json   { id, title, repo, about, kind, url, version, syncedAt }
+// Each item is one folder under ~/.agent-pipeline/holodeck/shelf/<id>/:
+//   item.json   { id, title, repo, about, kind, url, version, syncedAt, files: [{ path, bytes }] }
+//   CARD.md     the reference card: what it is, where it came from, and every file in it
 //   board.html  what goes on the board: one page, its fonts and pictures inside it
 //   text.md     the item in words, for the panel and for the issues its stories become
+//   files/      the artifact's own files, as provided (logos, fonts, tokens, components)
+//
+// A story whose issue carries an item gets the whole folder in its worktree at .shelf/<id>/,
+// kept out of git, so its builder uses the files as they are (see placeShelf).
 
-import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
+import { copyFileSync, cpSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import path from 'node:path'
 import { HOME, readJson } from './core.mjs'
 
@@ -62,17 +67,148 @@ export function shelfByWords(words, repo) {
   return items.find((x) => plain(x.title) === w) || items.find((x) => w.length >= 4 && (plain(x.title).includes(w) || w.includes(plain(x.title)))) || null
 }
 
-/** Puts an item on the shelf, or replaces the one with the same id. Returns its item.json. */
-export function putOnShelf({ title, repo = '', about = '', kind = 'page', url = '', version = '', html, text = '' }) {
+const MAX_FILES = 1000
+const MAX_BYTES = 100 * 1024 * 1024
+
+/** Every file under a folder, as forward-slash paths, sorted. Skips dot-folders and links. */
+function listFiles(root, rel = '') {
+  const out = []
+  for (const e of readdirSync(path.join(root, rel), { withFileTypes: true })) {
+    if (e.name.startsWith('.') || e.isSymbolicLink()) continue
+    const p = rel ? `${rel}/${e.name}` : e.name
+    if (e.isDirectory()) out.push(...listFiles(root, p))
+    else if (e.isFile()) out.push(p)
+  }
+  return out.sort()
+}
+
+/** The folder an artifact's files are in: its project/ folder when it has one. */
+export const filesRoot = (from) => (statSync(from).isDirectory() && existsSync(path.join(from, 'project')) ? path.join(from, 'project') : from)
+
+/**
+ * Puts an item on the shelf, or replaces the one with the same id. `from`: the artifact's
+ * folder (or one file), copied whole into files/. Returns its item.json.
+ */
+export function putOnShelf({ title, repo = '', about = '', kind = 'page', url = '', version = '', html, text = '', from = '' }) {
   if (!title || !html) throw new Error('A shelf item needs a title and a board.')
   const id = slug(title)
   const dir = path.join(SHELF_DIR, id)
-  mkdirSync(dir, { recursive: true })
-  const item = { id, title, repo, about, kind, url, version, syncedAt: new Date().toISOString() }
-  writeFileSync(path.join(dir, 'board.html'), html)
-  writeFileSync(path.join(dir, 'text.md'), text)
-  writeFileSync(path.join(dir, 'item.json'), JSON.stringify(item, null, 2))
+  const files = []
+  const stage = `${dir}.new`
+  rmSync(stage, { recursive: true, force: true })
+  mkdirSync(path.join(stage, 'files'), { recursive: true })
+  if (from) {
+    const root = filesRoot(from)
+    const isDir = statSync(root).isDirectory()
+    const names = isDir ? listFiles(root) : [path.basename(root)]
+    if (names.length > MAX_FILES) throw new Error(`${from} has ${names.length} files; a shelf item holds at most ${MAX_FILES}.`)
+    let total = 0
+    for (const name of names) {
+      const source = isDir ? path.join(root, name) : root
+      const bytes = statSync(source).size
+      total += bytes
+      if (total > MAX_BYTES) throw new Error(`${from} is over ${MAX_BYTES / 1048576} MB; a shelf item holds less.`)
+      mkdirSync(path.dirname(path.join(stage, 'files', name)), { recursive: true })
+      copyFileSync(source, path.join(stage, 'files', name))
+      files.push({ path: name, bytes })
+    }
+  }
+  const item = { id, title, repo, about, kind, url, version, syncedAt: new Date().toISOString(), files }
+  writeFileSync(path.join(stage, 'board.html'), html)
+  writeFileSync(path.join(stage, 'text.md'), text)
+  writeFileSync(path.join(stage, 'CARD.md'), card(item))
+  writeFileSync(path.join(stage, 'item.json'), JSON.stringify(item, null, 2))
+  // Swapped in whole, so a failed copy leaves the old item as it was.
+  rmSync(dir, { recursive: true, force: true })
+  cpSync(stage, dir, { recursive: true })
+  rmSync(stage, { recursive: true, force: true })
   return item
+}
+
+const size = (n) => (n >= 1048576 ? `${(n / 1048576).toFixed(1)} MB` : n >= 1024 ? `${Math.round(n / 1024)} KB` : `${n} B`)
+
+/** The reference card: what the item is, where it came from, and what is in its folder. */
+function card(item) {
+  const groups = new Map()
+  for (const f of item.files) {
+    const top = f.path.includes('/') ? f.path.split('/')[0] : '(top)'
+    groups.set(top, [...(groups.get(top) || []), f])
+  }
+  const lines = [
+    `# ${item.title}`,
+    '',
+    item.about,
+    '',
+    `- Kind: ${item.kind}`,
+    item.repo ? `- For: ${item.repo}` : null,
+    item.url ? `- Source: ${item.url}${item.version ? ` (version ${item.version})` : ''}` : null,
+    `- Copied: ${item.syncedAt.slice(0, 10)}`,
+    '',
+    `## Files (${item.files.length}, ${size(item.files.reduce((n, f) => n + f.bytes, 0))})`,
+    '',
+    'Use them as provided: do not redraw, retype or recolor them.'
+  ].filter((l) => l !== null)
+  for (const [top, list] of groups) {
+    lines.push('', `### ${top}`, '', ...list.map((f) => `- \`${f.path}\` (${size(f.bytes)})`))
+  }
+  return `${lines.join('\n')}\n`
+}
+
+/** The shelf items an issue carries: by their mark, or by a section headed with their title. */
+export function shelfForIssue(repo, body) {
+  const text = String(body || '')
+  const marked = new Set([...text.matchAll(/<!-- shelf:([a-z0-9-]+) -->/g)].map((m) => m[1]))
+  const headed = new Set([...text.matchAll(/^###\s+(.+?)\s*$/gm)].map((m) => plain(m[1])))
+  return shelfFor(repo).filter((x) => x.files?.length && (marked.has(x.id) || headed.has(plain(x.title))))
+}
+
+/**
+ * Puts the folders of the shelf items an issue carries into a worktree at .shelf/<id>/,
+ * kept out of git (in info/exclude), so nothing there is committed unless copied into the
+ * project. Returns the items placed: [{ id, title, files }].
+ */
+export function placeShelf(worktree, items, excludeFile) {
+  if (!items.length) return []
+  for (const x of items) {
+    const to = path.join(worktree, '.shelf', x.id)
+    rmSync(to, { recursive: true, force: true })
+    cpSync(path.join(SHELF_DIR, x.id, 'files'), to, { recursive: true })
+    copyFileSync(path.join(SHELF_DIR, x.id, 'CARD.md'), path.join(to, 'CARD.md'))
+  }
+  if (excludeFile) {
+    const now = existsSync(excludeFile) ? readFileSync(excludeFile, 'utf8') : ''
+    if (!/^\/\.shelf\/$/m.test(now)) {
+      mkdirSync(path.dirname(excludeFile), { recursive: true })
+      writeFileSync(excludeFile, `${now}${now && !now.endsWith('\n') ? '\n' : ''}# Shelf files for agent-pipeline stories, never committed as they are\n/.shelf/\n`)
+    }
+  }
+  return items.map((x) => ({ id: x.id, title: x.title, files: x.files.length }))
+}
+
+/**
+ * `shelf-copy <from> <to>`, as a builder runs it in its worktree: copies a file or folder
+ * from .shelf/ into the project, as it is. Both must stay inside the worktree; nothing
+ * goes into .git or back into .shelf. Returns the files copied, as paths from the worktree.
+ */
+export function shelfCopy(worktree, from, to) {
+  const root = path.resolve(worktree)
+  const shelfRoot = path.join(root, '.shelf')
+  const src = path.resolve(root, String(from || ''))
+  const dest = path.resolve(root, String(to || ''))
+  const inside = (p, dir) => p === dir || p.startsWith(dir + path.sep)
+  if (!from || !inside(src, shelfRoot) || src === shelfRoot) throw new Error(`shelf-copy copies from .shelf/<item>/…; ${from} is not there.`)
+  if (!existsSync(src)) throw new Error(`There is no ${from}.`)
+  if (!to || !inside(dest, root) || dest === root) throw new Error(`shelf-copy copies into this project; ${to} is outside it.`)
+  if (inside(dest, path.join(root, '.git')) || inside(dest, shelfRoot)) throw new Error(`shelf-copy does not copy into ${to}.`)
+  const one = (s, d) => {
+    mkdirSync(path.dirname(d), { recursive: true })
+    copyFileSync(s, d)
+    return path.relative(root, d).split(path.sep).join('/')
+  }
+  if (statSync(src).isDirectory()) return listFiles(src).map((f) => one(path.join(src, f), path.join(dest, f)))
+  // Into a folder (an existing one, or a path ending in /): keep the file's name.
+  const intoDir = /[\\/]$/.test(String(to)) || (existsSync(dest) && statSync(dest).isDirectory())
+  return [one(src, intoDir ? path.join(dest, path.basename(src)) : dest)]
 }
 
 export function removeFromShelf(id) {

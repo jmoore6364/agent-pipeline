@@ -113,12 +113,16 @@ export function designSection(design) {
   let room = DESIGN_ROOM - out.join('\n').length
   const later = []
   for (const b of design.boards || []) {
-    const words = ['', `### ${b.title}`, '', b.text || '(No description was written for this board.)']
+    const files = b.shelf
+      ? ['', `<!-- shelf:${b.shelf} -->`, `**Files:** this is the captain's own artifact, from the shelf. The pipeline puts all its files (logos, fonts, tokens, components) in the story's worktree at \`.shelf/${b.shelf}/\`, as provided; \`CARD.md\` there lists them.`]
+      : []
+    const words = ['', `### ${b.title}`, ...files, '', b.text || '(No description was written for this board.)']
     room -= words.join('\n').length
     out.push(...words)
     later.push(b)
   }
   for (const b of later) {
+    if (b.shelf) continue // its files are in the worktree, whole
     const html = designBoardHtml(design, b)
     if (!html) continue
     const fold = ['', `<details><summary>Drawing source: ${b.title} (HTML and SVG)</summary>`, '', '```html', html.trim(), '```', '', '</details>']

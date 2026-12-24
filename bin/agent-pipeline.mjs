@@ -45,7 +45,7 @@ const HELP = `agent-pipeline: label a GitHub story and agents take it from issue
                                                 run the repo's setup and checks on this computer and
                                                 in a box, and compare time, memory and results
   agent-pipeline shelf [list | add <folder or .html> --title <t> [--repo <owner/name>] [--about <t>]
-                [--url <artifact url>] [--version <v>] | remove <id>]
+                [--url <artifact url>] [--version <v>] | remove <id>]   (copies the whole folder)
                                                 the Holodeck's shelf: copies of your design artifacts,
                                                 for the room to put on the board by voice
   agent-pipeline status                         repos, runners and today's usage
@@ -153,6 +153,17 @@ try {
       console.log('Set it up in the UI: Limits, Discord.')
     }
     process.exit(0)
+  } else if (command === 'shelf-copy') {
+    // What a builder runs in its worktree: copies a shelf file or folder into the project, as it is.
+    const { shelfCopy } = await import('../src/shelf.mjs')
+    try {
+      const copied = shelfCopy(process.cwd(), args[1], args[2])
+      console.log(`Copied ${copied.length} file${copied.length === 1 ? '' : 's'}: ${copied.slice(0, 20).join(', ')}${copied.length > 20 ? ', …' : ''}`)
+      process.exit(0)
+    } catch (error) {
+      console.error(`shelf-copy: ${error.message}`)
+      process.exit(1)
+    }
   } else if (command === 'shelf') {
     const { buildDesignSystem, buildPage, putOnShelf, removeFromShelf, shelf } = await import('../src/shelf.mjs')
     const which = args[1] || 'list'
@@ -166,8 +177,8 @@ try {
       if (!args[2] || !existsSync(from) || !title) throw new Error('Give a folder (or an .html file) and --title.')
       const page = /\.html?$/i.test(from)
       const built = page ? buildPage(from) : buildDesignSystem(from, { title, about: option('--about') || '' })
-      const item = putOnShelf({ title, repo: option('--repo') || '', about: option('--about') || '', kind: page ? 'page' : 'design-system', url: option('--url') || '', version: option('--version') || '', ...built })
-      console.log(`On the shelf: ${item.title} (${item.id}), ${Math.round(built.html.length / 1024)} KB board, ${Math.round(built.text.length / 1024)} KB in words.`)
+      const item = putOnShelf({ title, repo: option('--repo') || '', about: option('--about') || '', kind: page ? 'page' : 'design-system', url: option('--url') || '', version: option('--version') || '', from, ...built })
+      console.log(`On the shelf: ${item.title} (${item.id}), ${item.files.length} files, ${Math.round(built.html.length / 1024)} KB board, ${Math.round(built.text.length / 1024)} KB in words.`)
     } else if (which === 'remove') {
       removeFromShelf(args[2])
       console.log(`Taken off the shelf: ${args[2]}`)

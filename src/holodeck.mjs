@@ -1013,7 +1013,7 @@ function attached(titles, files, texts) {
   // A story with no board named still gets the picture of the whole design.
   const boards = picked.length ? picked : S.boards
   // A shelf item goes in its own words (its rules and tokens), not as described by the chair.
-  return boards.map((b) => ({ title: b.title, file: files[b.id], text: b.versions[b.at].text?.slice(0, 20000) || texts.find((x) => boardByWords(x.title, [b]))?.text || b.versions[b.at].why }))
+  return boards.map((b) => ({ title: b.title, file: files[b.id], ...(b.shelf ? { shelf: b.shelf } : {}), text: b.versions[b.at].text?.slice(0, 20000) || texts.find((x) => boardByWords(x.title, [b]))?.text || b.versions[b.at].why }))
 }
 
 const tag = (topic) => `(From the Holodeck session "${topic}".)`

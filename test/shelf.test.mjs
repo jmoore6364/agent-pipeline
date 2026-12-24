@@ -1,13 +1,13 @@
 // The Holodeck's shelf: design artifacts copied here, built into boards the room can put up.
 import assert from 'node:assert/strict'
-import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { test } from 'node:test'
 
 const home = mkdtempSync(path.join(os.tmpdir(), 'ap-shelf-'))
 process.env.AGENT_PIPELINE_HOME = home
-const { buildDesignSystem, buildPage, putOnShelf, removeFromShelf, shelf, shelfByWords, shelfFor, shelfItem } = await import('../src/shelf.mjs')
+const { buildDesignSystem, buildPage, placeShelf, putOnShelf, removeFromShelf, shelf, shelfByWords, shelfCopy, shelfFor, shelfForIssue, shelfItem } = await import('../src/shelf.mjs')
 const { svgOf } = await import('../web/src/vr/layout.js')
 
 // A design system's files, as a Design System artifact keeps them.
@@ -74,4 +74,47 @@ test('a plain page goes on the shelf as it is, its words without its code', () =
   const { html, text } = buildPage(file)
   assert.equal(html, '<html><style>p{}</style><body><h1>Signup flow</h1><script>x()</script><p>Three steps.</p></body></html>')
   assert.equal(text, 'Signup flow Three steps.')
+})
+
+test('an item is one folder: a reference card and every file of the artifact, which a story gets whole', () => {
+  writeFileSync(path.join(ds, 'fonts', 'binary.woff2'), Buffer.from([0, 255, 1, 254, 0]))
+  const built = buildDesignSystem(path.dirname(ds), { title: 'Shop kit', about: 'The kit' })
+  const item = putOnShelf({ title: 'Shop kit', repo: 'acme/shop', about: 'The kit', kind: 'design-system', url: 'https://example.test/a', from: path.dirname(ds), ...built })
+  const dir = path.join(home, 'holodeck', 'shelf', 'shop-kit')
+  // Its files as provided, from the artifact's project/ folder, listed on the card.
+  assert.ok(item.files.some((f) => f.path === 'assets/Logos/shop-lockup-reverse.svg'))
+  assert.ok(item.files.some((f) => f.path === 'tokens.css'))
+  assert.deepEqual(readFileSync(path.join(dir, 'files', 'fonts', 'binary.woff2')), Buffer.from([0, 255, 1, 254, 0]))
+  const cardText = readFileSync(path.join(dir, 'CARD.md'), 'utf8')
+  assert.match(cardText, /^# Shop kit\n\nThe kit\n\n- Kind: design-system\n- For: acme\/shop\n- Source: https:\/\/example\.test\/a\n/)
+  assert.match(cardText, /### assets\n\n- `assets\/Logos\/shop-lockup-reverse\.svg`/)
+  assert.ok(!shelf().some((x) => x.id.endsWith('.new')))
+
+  // An issue carries it by its mark, or by a section with its title; another system's issue does not.
+  assert.deepEqual(shelfForIssue('acme/shop', 'x\n<!-- shelf:shop-kit -->\n').map((x) => x.id), ['shop-kit'])
+  assert.deepEqual(shelfForIssue('acme/shop', '## Design\n\n### Shop kit\n\nwords').map((x) => x.id), ['shop-kit'])
+  assert.deepEqual(shelfForIssue('acme/other', '<!-- shelf:shop-kit -->'), [])
+  assert.deepEqual(shelfForIssue('acme/shop', 'nothing'), [])
+
+  // In the worktree at .shelf/<id>/, kept out of git, with the card.
+  const wt = mkdtempSync(path.join(os.tmpdir(), 'ap-wt-'))
+  const exclude = path.join(wt, '.git', 'info', 'exclude')
+  mkdirSync(path.dirname(exclude), { recursive: true })
+  writeFileSync(exclude, '# git ls-files --others --exclude-from=.git/info/exclude')
+  assert.deepEqual(placeShelf(wt, shelfForIssue('acme/shop', '<!-- shelf:shop-kit -->'), exclude), [{ id: 'shop-kit', title: 'Shop kit', files: item.files.length }])
+  placeShelf(wt, shelfForIssue('acme/shop', '<!-- shelf:shop-kit -->'), exclude) // twice: one line
+  assert.equal(readFileSync(exclude, 'utf8').match(/^\/\.shelf\/$/gm).length, 1)
+  assert.ok(existsSync(path.join(wt, '.shelf', 'shop-kit', 'CARD.md')))
+  assert.ok(existsSync(path.join(wt, '.shelf', 'shop-kit', 'assets', 'Logos', 'shop-lockup.svg')))
+
+  // shelf-copy: binary files as they are, a file into a folder, a whole folder; never out of the project.
+  assert.deepEqual(shelfCopy(wt, '.shelf/shop-kit/fonts/binary.woff2', 'public/fonts/'), ['public/fonts/binary.woff2'])
+  assert.deepEqual(readFileSync(path.join(wt, 'public', 'fonts', 'binary.woff2')), Buffer.from([0, 255, 1, 254, 0]))
+  assert.deepEqual(shelfCopy(wt, '.shelf/shop-kit/assets/Logos', 'public/brand'), ['public/brand/shop-lockup-reverse.svg', 'public/brand/shop-lockup.svg'])
+  assert.deepEqual(shelfCopy(wt, '.shelf/shop-kit/tokens.css', 'app/brand.css'), ['app/brand.css'])
+  assert.throws(() => shelfCopy(wt, '.shelf/shop-kit/tokens.css', '../outside.css'), /outside/)
+  assert.throws(() => shelfCopy(wt, '.shelf/shop-kit/tokens.css', '.git/hooks/pre-commit'), /does not copy into/)
+  assert.throws(() => shelfCopy(wt, 'package.json', 'x.json'), /copies from \.shelf/)
+  assert.throws(() => shelfCopy(wt, '.shelf/shop-kit/../../package.json', 'x.json'), /copies from \.shelf/)
+  assert.throws(() => shelfCopy(wt, '.shelf/shop-kit/none.svg', 'x.svg'), /There is no/)
 })

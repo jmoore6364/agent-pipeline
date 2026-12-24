@@ -407,7 +407,7 @@ test('the shelf: the captain\'s design artifacts go on the board as they are, by
   assert.match(calls.find((c) => c.kind.startsWith('summary')).prompt, /"Shop look"[^]*From the shelf, in words:\n# Shop look/)
   const restyle = proposals('me/dojo').find((p) => p.title === 'Restyle signup in the shop look')
   assert.deepEqual(restyle.design.boards.map((x) => [x.title, x.text]), [['Shop look', '# Shop look\n\nSpike is the one action colour a view.']])
-  assert.match(proposalBody(restyle), /### Shop look\n\n# Shop look/)
+  assert.match(proposalBody(restyle), /### Shop look\n\n<!-- shelf:shop-look -->\n\*\*Files:\*\* .*`\.shelf\/shop-look\/`.*\n\n# Shop look/)
 })
 
 test('ending a session keeps it among the past ones', async () => {
