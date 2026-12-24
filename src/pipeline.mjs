@@ -48,9 +48,10 @@ import path from 'node:path'
 import {
   HELD_LABEL, HOME, LABEL, MERGE_METHODS, MIN_STAGE_BUDGET, PIPELINE_BRANCH, BUG_CRITERIA, acceptanceCriteria, addRepo, agentEnv, dailyStop,
   ensureLabels, ensureServices, gh, killChildren, killTree, loadRepoConfig, mergePr, must, pidAlive, readJson, record, repoPaths, repos, run, runAsync, setLabel,
-  settings, spentToday, storyCriteria, subStoryNumbers, tail, takeSlot, writeJson, baseBranch, crewComment, crewCommentText
+  settings, spentToday, spawnUnlinked, storyCriteria, subStoryNumbers, tail, takeSlot, writeJson, baseBranch, crewComment, crewCommentText
 } from './core.mjs'
 import { addEvidence } from './evidence.mjs'
+import { CODE_ROOT, codeStamp, codeState } from './code-stamp.mjs'
 import { parseResetTime, planStop } from './plan-usage.mjs'
 import { mayAutoMerge, riskLine, sortChange } from './risk.mjs'
 import { AGENT_ARGS, agentBoxEnv, boxSettings, boxed, killBoxes, makeBox, needDocker, removeBox, runInBox } from './box.mjs'
@@ -3015,7 +3016,9 @@ export async function verifyBase(dir, { ref, out }) {
   return result
 }
 
-export async function runRepo(dir, { once = false, issue: single, dryRun = false } = {}) {
+export async function runRepo(dir, { once = false, issue: single, dryRun = false, after = null } = {}) {
+  // The code this runner starts with, so it can tell later when that has changed or gone.
+  const stamp = codeStamp()
   const base = await openRepo(dir)
   const cfg = repo.cfg
   boxSettings(cfg) // a mistake in `box` is said now, not in the middle of a story
@@ -3069,6 +3072,8 @@ export async function runRepo(dir, { once = false, issue: single, dryRun = false
     throw new Error('The agents have no Claude subscription login. Run `claude` and /login, or turn on "use API key" in the settings.')
   }
 
+  // Taking over from a runner on older code: it exits as soon as it has started this one.
+  for (let waited = 0; after && pidAlive(after) && waited < 60_000; waited += 250) await sleep(0.25)
   takeLock()
   rmSync(giveUpFile(), { force: true }) // a give-up only counts for a story waiting in this run
   clearSetupFailure() // the owner has started it again: the next batch shows whether it is fixed
@@ -3139,6 +3144,25 @@ export async function runRepo(dir, { once = false, issue: single, dryRun = false
         log('Plan usage is under the pause line again. Carrying on.')
         planPaused = ''
         setStatus({ state: 'idle', note: '' })
+      }
+      // Before any work: is this runner still on the code in its folder? One whose folder is
+      // gone (a removed worktree) would fail on the first file of its own it reads; one whose
+      // code changed (a pull) would build with old code.
+      const code = once ? 'same' : codeState(stamp)
+      if (code === 'gone') {
+        const why = `This runner's code is gone: ${CODE_ROOT} was removed (a deleted worktree?) after it started. It stopped before starting anything; ${queue.length === 1 ? 'the story stays' : `the ${queue.length} stories stay`} queued. Start the runner again from the app.`
+        log(why)
+        setStatus({ note: why })
+        return
+      }
+      if (code === 'changed') {
+        log(`The pipeline's code changed since this runner started. Handing over to a new runner on the new code, from ${CODE_ROOT}.`)
+        try {
+          await spawnUnlinked(process.execPath, [path.join(CODE_ROOT, 'bin', 'agent-pipeline.mjs'), 'run', '--repo', repo.dir, '--after', String(process.pid)], { cwd: repo.dir, errFile: path.join(repo.paths.dir, 'runner.err') })
+          return
+        } catch (error) {
+          log(`Could not start the new runner (${firstLine(error.message)}); carrying on with this one.`)
+        }
       }
       // One batch, then look again: labels may have changed while it ran.
       let next = null

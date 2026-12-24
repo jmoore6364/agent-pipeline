@@ -88,7 +88,7 @@ try {
     process.exit(0)
   } else if (command === 'run') {
     const { runRepo } = await import('../src/pipeline.mjs')
-    await runRepo(repoDir, { once: flag('--once'), issue: option('--issue'), dryRun: flag('--dry-run') })
+    await runRepo(repoDir, { once: flag('--once'), issue: option('--issue'), dryRun: flag('--dry-run'), after: Number(option('--after')) || null })
     process.exit(0)
   } else if (command === 'verify-base') {
     const { verifyBase } = await import('../src/pipeline.mjs')
