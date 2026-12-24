@@ -640,6 +640,21 @@ function Board({ s, fail }) {
         >
           {s.busy?.drafting ? 'Drafting the stories…' : s.stories ? 'Redraft stories' : 'Draft stories'}
         </button>
+        {s.shelf?.length > 0 && (
+          <select
+            value=""
+            onChange={(e) => e.target.value && act({ action: 'shelf', item: e.target.value })}
+            title='Your design artifacts, copied here. Or say "put up" and its name.'
+            className="rounded-[0.8vw_0.2vw] border border-violet bg-transparent px-[0.6vw] py-[0.3vw] text-[1vw] text-violet"
+          >
+            <option value="">From the shelf…</option>
+            {s.shelf.map((x) => (
+              <option key={x.id} value={x.id}>
+                {x.title}
+              </option>
+            ))}
+          </select>
+        )}
         {shown && shown.versions > 1 && !waiting && (
           <span className="ml-auto flex items-center gap-[0.4vw] font-mono text-[0.9vw] text-dim">
             <button aria-label="Earlier version" disabled={shown.at === 0} onClick={() => act({ action: 'version', board: shown.id, version: shown.at - 1 })} className="px-[0.4vw] disabled:opacity-30">

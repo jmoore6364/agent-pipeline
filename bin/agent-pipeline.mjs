@@ -44,6 +44,10 @@ const HELP = `agent-pipeline: label a GitHub story and agents take it from issue
   agent-pipeline box-try [--repo <dir>] [--image <image>]
                                                 run the repo's setup and checks on this computer and
                                                 in a box, and compare time, memory and results
+  agent-pipeline shelf [list | add <folder or .html> --title <t> [--repo <owner/name>] [--about <t>]
+                [--url <artifact url>] [--version <v>] | remove <id>]
+                                                the Holodeck's shelf: copies of your design artifacts,
+                                                for the room to put on the board by voice
   agent-pipeline status                         repos, runners and today's usage
 
 --repo defaults to the current directory. State lives in ${HOME}.`
@@ -148,6 +152,26 @@ try {
       console.log(`Token: ${discordToken() ? 'saved' : 'none'} · channel: ${d.channelId ? 'paired' : 'not paired'} · messages: ${d.enabled ? 'on' : 'off'}`)
       console.log('Set it up in the UI: Limits, Discord.')
     }
+    process.exit(0)
+  } else if (command === 'shelf') {
+    const { buildDesignSystem, buildPage, putOnShelf, removeFromShelf, shelf } = await import('../src/shelf.mjs')
+    const which = args[1] || 'list'
+    if (which === 'list') {
+      const items = shelf()
+      if (!items.length) console.log('The shelf is empty.')
+      for (const x of items) console.log(`${x.id}  ${x.title}${x.repo ? `  (${x.repo})` : ''}  synced ${x.syncedAt.slice(0, 16).replace('T', ' ')}`)
+    } else if (which === 'add') {
+      const from = path.resolve(args[2] || '')
+      const title = option('--title')
+      if (!args[2] || !existsSync(from) || !title) throw new Error('Give a folder (or an .html file) and --title.')
+      const page = /\.html?$/i.test(from)
+      const built = page ? buildPage(from) : buildDesignSystem(from, { title, about: option('--about') || '' })
+      const item = putOnShelf({ title, repo: option('--repo') || '', about: option('--about') || '', kind: page ? 'page' : 'design-system', url: option('--url') || '', version: option('--version') || '', ...built })
+      console.log(`On the shelf: ${item.title} (${item.id}), ${Math.round(built.html.length / 1024)} KB board, ${Math.round(built.text.length / 1024)} KB in words.`)
+    } else if (which === 'remove') {
+      removeFromShelf(args[2])
+      console.log(`Taken off the shelf: ${args[2]}`)
+    } else throw new Error('shelf list, shelf add or shelf remove.')
     process.exit(0)
   } else if (command === 'scout') {
     const { scoutRepo } = await import('../src/pipeline.mjs')

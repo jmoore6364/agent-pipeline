@@ -43,10 +43,11 @@ let wrapStories = [
 ]
 let attach = []
 let buildOrder = []
+let architectDraws = 'System overview'
 _useModel(async ({ who, schema, prompt, budget }) => {
   calls.push({ who, kind: Object.keys(schema.properties).join(','), prompt, budget })
   if (schema.properties.ship) return { speakers: pickWho, ship: pickShip }
-  if (schema.properties.say) return { say: `${who} has a view.`, draw_board: who === 'Architect' ? 'System overview' : '', draw_change: 'the parts' }
+  if (schema.properties.say) return { say: `${who} has a view.`, draw_board: who === 'Architect' ? architectDraws : '', draw_change: 'the parts' }
   if (schema.properties.needed) return { needed: needData, title: 'Data model', change: 'the alerts table' }
   if (schema.properties.html) return { title: 'System overview', html: `<svg><text>v${calls.length}</text></svg>`, why: 'Shows the parts.' }
   return {
@@ -364,6 +365,51 @@ test('wrapping up writes the note, makes the stories issues (not queued), and te
   assert.match(third.messages.at(-2).text, /Epic #100 now lists all 4, in build order\./)
 })
 
+test('the shelf: the captain\'s design artifacts go on the board as they are, by voice or by the panel, and with the stories', async () => {
+  const { putOnShelf } = await import('../src/shelf.mjs')
+  putOnShelf({ title: 'Shop look', repo: 'me/dojo', about: 'The shop design system', kind: 'design-system', html: '<svg xmlns="http://www.w3.org/2000/svg"><text>Shop look</text></svg>', text: '# Shop look\n\nSpike is the one action colour a view.' })
+  putOnShelf({ title: 'Other look', repo: 'me/other', html: '<svg/>', text: 'Not this one.' })
+  assert.deepEqual(holoState().session.shelf.map((x) => x.title), ['Shop look'], "only this system's items, and those for none")
+
+  // By voice: up at once, as it is, with no drawing and no yes asked for.
+  holo.session().proposal = null // an earlier test's drawing, still waiting
+  calls.length = 0
+  await hearHolo('Computer, put up the shop look.')
+  let s = holoState().session
+  const b = s.boards.find((x) => x.title === 'Shop look')
+  assert.ok(b)
+  assert.equal(s.shown, b.id)
+  assert.match(b.html, /<text>Shop look<\/text>/)
+  assert.equal(s.proposal, null)
+  assert.equal(calls.length, 0)
+  assert.equal(s.messages.at(-1).text, '"Shop look" is on the board, from the shelf.')
+
+  // The panel is told what is on the shelf, and reads the board in its words, not its page.
+  pickWho = ['architect']
+  architectDraws = 'Shop look'
+  await hearHolo('What should the signup page look like?')
+  s = await settled()
+  const talk = calls.find((c) => c.kind.startsWith('say')).prompt
+  assert.match(talk, /On the shelf, the captain's own design artifacts[^]*"Shop look" \(The shop design system\)/)
+  assert.match(talk, /It is the captain's own "Shop look", from the shelf[^]*Spike is the one action colour a view\./)
+  // Asking for it by title puts it up again as it is: not drawn, and still one board.
+  assert.ok(!calls.some((c) => c.kind.startsWith('title')), 'nothing was drawn')
+  assert.equal(s.boards.filter((x) => x.title === 'Shop look').length, 1)
+  assert.match(s.messages.at(-1).text, /put Shop look up, from the shelf/)
+  architectDraws = 'System overview'
+  pickWho = ['designer']
+
+  // A story that needs it carries its words into the issue.
+  calls.length = 0
+  wrapStories = [{ title: 'Restyle signup in the shop look', why: 'It should look like the shop.', criteria: ['Signup uses the shop colours.'], boards: ['Shop look'] }]
+  await hearHolo('wrap up')
+  await settled()
+  assert.match(calls.find((c) => c.kind.startsWith('summary')).prompt, /"Shop look"[^]*From the shelf, in words:\n# Shop look/)
+  const restyle = proposals('me/dojo').find((p) => p.title === 'Restyle signup in the shop look')
+  assert.deepEqual(restyle.design.boards.map((x) => [x.title, x.text]), [['Shop look', '# Shop look\n\nSpike is the one action colour a view.']])
+  assert.match(proposalBody(restyle), /### Shop look\n\n# Shop look/)
+})
+
 test('ending a session keeps it among the past ones', async () => {
   const out = await hearHolo('End the session')
   assert.equal(out.ended, true)
@@ -377,7 +423,7 @@ test('past sessions are listed, can be looked at, and found by system and topic'
   const [p] = pastSessions()
   assert.equal(p.topic, 'signup alerts')
   assert.equal(p.wrapped, true)
-  assert.equal(p.boards, 2) // the overview, and the data model the wrap-up drew
+  assert.equal(p.boards, 3) // the overview, the data model the wrap-up drew, and one from the shelf
   assert.ok(p.speakers.includes('architect'))
   assert.equal(findPast({ repo: 'me/dojo' }).id, p.id)
   assert.equal(findPast({ topic: 'the alerts' }).id, p.id)
