@@ -1,0 +1,4 @@
+#!/bin/sh
+# What a builder runs: `shelf-copy .shelf/<item>/<file or folder> <where in the project>`.
+here=$(cd "$(dirname "$0")" && { pwd -W 2>/dev/null || pwd; })
+exec node "$here/../agent-pipeline.mjs" shelf-copy "$@"

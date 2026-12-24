@@ -52,6 +52,8 @@ import {
 } from './core.mjs'
 import { addEvidence } from './evidence.mjs'
 import { CODE_ROOT, codeStamp, codeState } from './code-stamp.mjs'
+import { placeShelf, shelfForIssue } from './shelf.mjs'
+import { fileURLToPath } from 'node:url'
 import { parseResetTime, planStop } from './plan-usage.mjs'
 import { mayAutoMerge, riskLine, sortChange } from './risk.mjs'
 import { AGENT_ARGS, agentBoxEnv, boxSettings, boxed, killBoxes, makeBox, needDocker, removeBox, runInBox } from './box.mjs'
@@ -423,8 +425,38 @@ const writeAllowed = (ctx = {}) =>
   [
     'Read', 'Edit', 'Write', 'Glob', 'Grep',
     'Bash(git diff *)', 'Bash(git status *)', 'Bash(git log *)', 'Bash(git mv *)', 'Bash(git rm *)',
-    ...runnable([...repo.cfg.agentCommands, ...(ctx.commands || [])]).map((pattern) => `Bash(${pattern})`)
+    ...runnable([...repo.cfg.agentCommands, ...(ctx.commands || [])]).map((pattern) => `Bash(${pattern})`),
+    // Copies the story's shelf files into the project as they are; it runs here, not in a box.
+    ...(ctx.shelf?.length ? ['Bash(shelf-copy *)'] : [])
   ].join(',')
+
+/** The shelf-copy command's folder, put first on an agent's PATH when its story has shelf files. */
+const SHELF_SHIM = fileURLToPath(new URL('../bin/shelf', import.meta.url))
+function withShelfPath(ctx, env) {
+  if (!ctx.shelf?.length) return env
+  const pathKey = Object.keys(process.env).find((k) => k.toLowerCase() === 'path') || 'PATH'
+  return { ...env, [pathKey]: `${SHELF_SHIM}${path.delimiter}${env[pathKey] || process.env[pathKey] || ''}` }
+}
+
+/**
+ * Puts the folders of the shelf items the story's issue carries into its worktree, at
+ * .shelf/<id>/, and returns what its agents are told about them ('' when there are none).
+ */
+function placeStoryShelf(ctx) {
+  const items = shelfForIssue(repo.name, ctx.issue.body)
+  const exclude = path.resolve(ctx.worktree, git(['rev-parse', '--git-path', 'info/exclude'], ctx.worktree))
+  ctx.shelf = placeShelf(ctx.worktree, items, exclude)
+  if (!ctx.shelf.length) return ''
+  return `
+# Files from the shelf
+The captain's own design artifacts this story uses are in this worktree, whole, as provided:
+${ctx.shelf.map((x) => `- \`.shelf/${x.id}/\`: ${x.title}, ${x.files} files. \`.shelf/${x.id}/CARD.md\` lists them.`).join('\n')}
+Read them there. They are kept out of git: to ship one (a logo, a font, a stylesheet), copy it
+into the project with \`shelf-copy .shelf/<item>/<file or folder> <where in the project>\`,
+which copies files as they are, binary ones too. Do not redraw, retype or recolor them.
+Paths inside an item (like ../../assets/Logos/) are relative to its own folders.
+`
+}
 const readAllowed = (commands = []) => [READ_ONLY_ALLOWED, ...runnable(commands).map((pattern) => `Bash(${pattern})`)].join(',')
 const READ_ONLY = { tools: READ_ONLY_TOOLS, allowed: READ_ONLY_ALLOWED }
 
@@ -599,7 +631,7 @@ export async function agent(ctx, name, prompt, { schema, tools, allowed, resume,
       cwd: ctx.worktree,
       input: prompt,
       baseEnv: agentEnv(),
-      env: box && allowed.includes('Bash(box ') ? agentBoxEnv(box, { giveBack: tools === WRITE_TOOLS, repo: repo.name, key: ctx.label }) : {},
+      env: withShelfPath(ctx, box && allowed.includes('Bash(box ') ? agentBoxEnv(box, { giveBack: tools === WRITE_TOOLS, repo: repo.name, key: ctx.label }) : {}),
       timeoutMs: 60 * 60 * 1000
     })
     writeFileSync(path.join(ctx.runDir, `${stage}.raw.json`), result.stdout || result.out)
@@ -1469,12 +1501,20 @@ async function runStory(story, batch) {
   const { issue } = ctx
   // A batch of one is built straight on the batch branch, which is the story's own.
   const inline = ctx.worktree === batch.worktree
-  const note = batchNote(story, batch)
+  let note = batchNote(story, batch)
   try {
     log(`${ctx.label} ${issue.title}`)
     for (let attempt = 0; ; attempt++) {
       ctx.prefix = attempt ? 'rebuild-' : ''
       if (!inline) await prepareWorktree(ctx, batch.branch)
+      if (attempt === 0) {
+        const shelfNote = placeStoryShelf(ctx)
+        if (shelfNote) {
+          note += shelfNote
+          log(`${ctx.label} shelf: ${ctx.shelf.map((x) => `${x.title} (${x.files} files)`).join(', ')} in .shelf/`)
+          evidence(ctx.label, 'started', `Shelf files placed: ${ctx.shelf.map((x) => `${x.id} (${x.files})`).join(', ')}`)
+        }
+      } else if (ctx.shelf?.length) placeStoryShelf(ctx)
 
       // Continue from what an earlier, stopped attempt left, if it still applies.
       const saved = attempt === 0 && !replaying ? loadWip(ctx) : null
