@@ -309,6 +309,7 @@ Set in the UI, shared by all repos, and kept in `~/.agent-pipeline/settings.json
 | Per day, API key only | $50 | The runner stops; queued stories stay queued |
 | Stories started per day, API key only | 3 | The runner stops |
 | Blocked stories in a row | 2 | The runner stops |
+| The runner's own code changes or goes | n/a | Checked before each batch, never during one. Changed (a pull, a merge): it hands over to a new runner on the new code. Gone (its folder was removed, such as a deleted worktree): it stops before starting anything, and the stories stay queued |
 | Your plan's usage limit | n/a | Unstarted and unfinished stories go back in the queue and finished ones get their pull request. On a subscription the runner then waits and tries again every 15 minutes, or at once when you choose another model; with an API key it stops |
 
 A story waiting for a higher cap holds no agent, so the rest of the batch carries on, but the batch's pull request waits for it. The system's screen shows it with the two caps to raise, and a "Give up on it" button that blocks the story instead.
