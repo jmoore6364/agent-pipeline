@@ -2,7 +2,7 @@
 // repos, and helpers for running commands and talking to GitHub.
 
 import { spawn, spawnSync } from 'node:child_process'
-import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { pathToFileURL } from 'node:url'
@@ -795,10 +795,63 @@ export function repoPaths(name) {
   }
 }
 
+// A runner touches its lock this often. A lock not touched for LOCK_STALE_MS may name a
+// process number that belongs to another program by now: after a reboot, Windows hands the
+// numbers out again, so "is process 37112 alive?" can be Chrome answering for a runner long gone.
+export const LOCK_BEAT_MS = 30_000
+export const LOCK_STALE_MS = 2 * 60_000
+
+/** Keeps a runner's lock fresh while the process lives. */
+export function beatLock(file) {
+  const beat = setInterval(() => {
+    try {
+      const t = new Date()
+      utimesSync(file, t, t)
+    } catch {}
+  }, LOCK_BEAT_MS)
+  beat.unref()
+  return beat
+}
+
+const looked = new Map() // pid -> { at, runner }
+
+/**
+ * Whether a process is an agent-pipeline runner, from its command line; asked of the
+ * system only for a lock gone stale, and remembered for a minute. When the system cannot
+ * say, it is taken to be one: two runners on a repo are worse than a Start that waits.
+ */
+export function looksLikeRunner(pid) {
+  const hit = looked.get(pid)
+  if (hit && Date.now() - hit.at < 60_000) return hit.runner
+  const r = isWindows
+    ? spawnSync('powershell', ['-NoProfile', '-NonInteractive', '-Command', `(Get-CimInstance Win32_Process -Filter 'ProcessId=${Number(pid)}').CommandLine`], { encoding: 'utf8', windowsHide: true, timeout: 15_000 })
+    : spawnSync('ps', ['-o', 'args=', '-p', String(Number(pid))], { encoding: 'utf8', timeout: 5_000 })
+  const line = String(r.stdout || '')
+  const runner = r.error || (r.status !== 0 && !line.trim() && isWindows) ? true : /agent-pipeline/i.test(line) && /\srun(\s|$)/.test(line)
+  looked.set(pid, { at: Date.now(), runner })
+  return runner
+}
+
+/**
+ * The pid holding a runner lock, or null: the process is alive, and the lock is fresh, or
+ * (from a runner older than the beat, or one stuck in a long step) the process is a runner.
+ */
+export function lockHolder(file, { now = Date.now(), isRunner = looksLikeRunner } = {}) {
+  const pid = Number(readJson(file, 0))
+  if (!pidAlive(pid)) return null
+  let age
+  try {
+    age = now - statSync(file).mtimeMs
+  } catch {
+    return null
+  }
+  if (age <= LOCK_STALE_MS) return pid
+  return isRunner(pid) ? pid : null
+}
+
 /** The pid of the runner working on this repo, or null. */
 export function runnerPid(name) {
-  const pid = Number(readJson(repoPaths(name).lock, 0))
-  return pidAlive(pid) ? pid : null
+  return lockHolder(repoPaths(name).lock)
 }
 
 /**

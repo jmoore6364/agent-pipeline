@@ -47,7 +47,7 @@ import { appendFileSync, createWriteStream, existsSync, mkdirSync, readFileSync,
 import path from 'node:path'
 import {
   HELD_LABEL, HOME, LABEL, MERGE_METHODS, MIN_STAGE_BUDGET, PIPELINE_BRANCH, BUG_CRITERIA, acceptanceCriteria, addRepo, agentEnv, dailyStop,
-  ensureLabels, ensureServices, gh, killChildren, killTree, loadRepoConfig, mergePr, must, pidAlive, readJson, record, repoPaths, repos, run, runAsync, setLabel,
+  beatLock, ensureLabels, ensureServices, gh, killChildren, killTree, loadRepoConfig, lockHolder, mergePr, must, pidAlive, readJson, record, repoPaths, repos, run, runAsync, setLabel,
   settings, spentToday, spawnUnlinked, storyCriteria, subStoryNumbers, tail, takeSlot, writeJson, baseBranch, crewComment, crewCommentText
 } from './core.mjs'
 import { addEvidence } from './evidence.mjs'
@@ -2689,9 +2689,12 @@ function skillTriggers() {
 
 function takeLock() {
   mkdirSync(repo.paths.dir, { recursive: true })
-  const pid = Number(readJson(repo.paths.lock, 0))
-  if (pidAlive(pid)) throw new Error(`Another runner is already working on ${repo.name} (pid ${pid}).`)
+  // A lock left by a runner that is gone (a reboot, say) does not count, even when its
+  // process number now belongs to another program.
+  const pid = lockHolder(repo.paths.lock)
+  if (pid) throw new Error(`Another runner is already working on ${repo.name} (pid ${pid}).`)
   writeFileSync(repo.paths.lock, String(process.pid))
+  beatLock(repo.paths.lock)
   process.on('exit', () => {
     killChildren()
     killBoxes()
