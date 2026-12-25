@@ -13,7 +13,7 @@ import { appendFileSync, existsSync, mkdirSync, readFileSync, rmSync, statSync, 
 import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { ensureServices, isWindows, killTree, loadRepoConfig, pidAlive, readJson, repoPaths, repos, run, runAsync, spawnUnlinked, writeJson } from './core.mjs'
+import { ensureServices, forShell, isWindows, killTree, loadRepoConfig, pidAlive, readJson, repoPaths, repos, run, runAsync, spawnUnlinked, writeJson } from './core.mjs'
 
 const BIN = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', 'bin', 'agent-pipeline.mjs')
 export const GATE_CONTEXT = 'agent-pipeline/gate'
@@ -336,24 +336,6 @@ export async function reconcileJobs(repo, rs) {
 }
 
 // ---------------------------------------------------------------- running a job
-
-/** On Windows `bash` from cmd.exe is WSL's; a gate written for Git Bash wants Git's. */
-let gitBashPath
-function forShell(command) {
-  if (!isWindows || !/^(bash|sh)\s/.test(command)) return command
-  if (gitBashPath === undefined) {
-    gitBashPath = null
-    const where = run('where', ['git'])
-    for (const exe of where.ok ? where.stdout.split(/\r?\n/).filter(Boolean) : []) {
-      const bash = path.resolve(path.dirname(exe), '..', 'bin', 'bash.exe')
-      if (existsSync(bash)) {
-        gitBashPath = bash
-        break
-      }
-    }
-  }
-  return gitBashPath ? command.replace(/^(bash|sh)/, `"${gitBashPath}"`) : command
-}
 
 /** The env file for the gate's worktree, only when the config asks for it: the repo's, with its worktreeEnv overrides. */
 function writeEnvFile(repo, cfg, worktree) {
