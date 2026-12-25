@@ -70,6 +70,27 @@ export function run(cmd, cmdArgs = [], opts = {}) {
   return { ok: result.status === 0, code: result.status, out, stdout: result.stdout || '' }
 }
 
+/**
+ * On Windows `bash` from cmd.exe is WSL's, which has none of the tools a repo's
+ * scripts expect. A command that starts with bash or sh gets Git's instead.
+ */
+let gitBashPath
+export function forShell(command) {
+  if (!isWindows || !/^(bash|sh)\s/.test(command)) return command
+  if (gitBashPath === undefined) {
+    gitBashPath = null
+    const where = run('where', ['git'])
+    for (const exe of where.ok ? where.stdout.split(/\r?\n/).filter(Boolean) : []) {
+      const bash = path.resolve(path.dirname(exe), '..', 'bin', 'bash.exe')
+      if (existsSync(bash)) {
+        gitBashPath = bash
+        break
+      }
+    }
+  }
+  return gitBashPath ? command.replace(/^(bash|sh)/, `"${gitBashPath}"`) : command
+}
+
 const children = new Set()
 
 /**
@@ -90,7 +111,7 @@ export function runAsync(cmd, cmdArgs = [], opts = {}) {
       children.delete(child)
       resolve({ ok: code === 0 && !failure, code, out: `${stdout}${stderr}${failure ? `\n${failure}` : ''}`, stdout })
     }
-    const child = spawn(cmd, cmdArgs, {
+    const child = spawn(opts.shell ? forShell(cmd) : cmd, cmdArgs, {
       cwd: opts.cwd,
       env: { ...(opts.baseEnv || process.env), ...opts.env },
       shell: Boolean(opts.shell),

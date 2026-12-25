@@ -48,7 +48,7 @@ import path from 'node:path'
 import {
   HELD_LABEL, HOME, LABEL, MERGE_METHODS, MIN_STAGE_BUDGET, PIPELINE_BRANCH, BUG_CRITERIA, acceptanceCriteria, addRepo, agentEnv, dailyStop,
   beatLock, ensureLabels, ensureServices, gh, killChildren, killTree, loadRepoConfig, lockHolder, mergePr, must, pidAlive, readJson, record, repoPaths, repos, run, runAsync, setLabel,
-  settings, spentToday, spawnUnlinked, storyCriteria, subStoryNumbers, tail, takeSlot, writeJson, baseBranch, crewComment, crewCommentText
+  settings, spentToday, spawnUnlinked, storyCriteria, subStoryNumbers, tail, takeSlot, writeJson, baseBranch, crewComment, crewCommentText, forShell
 } from './core.mjs'
 import { addEvidence } from './evidence.mjs'
 import { CODE_ROOT, codeStamp, codeState } from './code-stamp.mjs'
@@ -2606,7 +2606,7 @@ export async function runPreview(dir, { pr = null, chat = null } = {}) {
       const out = createWriteStream(logFile, { flags: 'a' })
       set({ stage: `starting ${app.name}` })
       // A window app's window is the point, so it is not hidden.
-      const child = spawn(command, { cwd: app.cwd ? path.join(cwd, app.cwd) : cwd, env, shell: true, windowsHide: app.kind !== 'window', stdio: ['ignore', 'pipe', 'pipe'] })
+      const child = spawn(forShell(command), { cwd: app.cwd ? path.join(cwd, app.cwd) : cwd, env, shell: true, windowsHide: app.kind !== 'window', stdio: ['ignore', 'pipe', 'pipe'] })
       children.push(child)
       const entry = { name: app.name, kind: app.kind, port, url: vars.url, lanUrl: vars.lanUrl, qr, phone: Boolean(app.phone), monitor: app.monitor, status: 'starting', command }
       const ready = app.ready ? new RegExp(app.ready) : null
