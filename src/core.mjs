@@ -1083,10 +1083,16 @@ export function subIssueCounts(json) {
   return counts
 }
 
-/** Issue numbers a body lists as a task list: `- [ ] #12` or the issue's URL. Other repos are ignored. */
+// A task-list item that starts with an issue reference, optionally followed by the
+// story's title: `#12`, `#12 Brand foundation`, `#12: Brand foundation`, or the issue's URL.
+const ISSUE_REF = String.raw`(?:#(\d+)|https:\/\/github\.com\/([^\s/]+\/[^\s/]+)\/issues\/(\d+))(?:[:.)]?(?:[ \t].*)?)$`
+const SUB_STORY_LINE = new RegExp(String.raw`^\s*- \[[ xX]\] ` + ISSUE_REF, 'gm')
+const STARTS_WITH_REF = new RegExp('^' + ISSUE_REF)
+
+/** Issue numbers a body lists as a task list: `- [ ] #12`, `- [ ] #12 Its title`, or the issue's URL. Other repos are ignored. */
 export function taskListRefs(body, repoName) {
   const refs = []
-  for (const match of (body || '').matchAll(/^\s*- \[[ xX]\] (?:#(\d+)|https:\/\/github\.com\/([^\s/]+\/[^\s/]+)\/issues\/(\d+))\s*$/gm)) {
+  for (const match of (body || '').matchAll(SUB_STORY_LINE)) {
     if (match[1]) refs.push(Number(match[1]))
     else if (match[2].toLowerCase() === repoName.toLowerCase()) refs.push(Number(match[3]))
   }
@@ -1117,7 +1123,7 @@ export function subStoryNumbers(repoDir, repoName, issue) {
 export function acceptanceCriteria(body) {
   return [...(body || '').matchAll(/^\s*- \[[ xX]\] (.+)$/gm)]
     .map((m) => m[1].trim())
-    .filter((line) => !/^(#\d+|https:\/\/github\.com\/\S+\/issues\/\d+)$/.test(line)) // a reference to a sub-story is not a criterion
+    .filter((line) => !STARTS_WITH_REF.test(line)) // a reference to a sub-story, with or without its title, is not a criterion
 }
 
 /** Whether an issue is a bug report, from its labels (names, or gh's { name } objects). */

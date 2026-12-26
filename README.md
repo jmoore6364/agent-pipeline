@@ -67,7 +67,7 @@ Each repo keeps an evidence log, `runs/<repo>/evidence.jsonl`: when a story's wo
 
 ### Features
 
-An issue with sub-stories is a feature. Sub-stories are GitHub sub-issues, or a task list of issue references in the body (`- [ ] #12`). Queue the feature and its open sub-stories are built as one batch of their own:
+An issue with sub-stories is a feature. Sub-stories are GitHub sub-issues, or a task list of issue references in the body (`- [ ] #12`, or `- [ ] #12 Its title`). Queue the feature and its open sub-stories are built as one batch of their own:
 
 - The pull request closes the sub-stories that passed, and closes the feature only when all of them are in. Otherwise the feature stays open with a comment saying what is left.
 - A feature with more than 10 open sub-stories is built in rounds: the feature stays queued and the next round starts when you merge the pull request.
