@@ -88,13 +88,21 @@ function useSpace({ s, members, face, names, speaker, fail }) {
     room.current?.update(view())
   })
 
-  // Back to the flat screen: the room is put away, and made again next time.
+  // With a headset there, the room is made ready before the press: what is slow about it
+  // would otherwise hold the page up long enough for the browser to call it unresponsive.
   useEffect(() => {
-    if (mode === 'flat' && room.current && !room.current.presenting) {
-      room.current.dispose()
-      room.current = null
-    }
-  }, [mode])
+    if (!xrOk || !mod) return
+    const idle = setTimeout(() => ensure()?.prepare().catch(() => {}), 500)
+    return () => clearTimeout(idle)
+  }, [xrOk, mod]) // eslint-disable-line react-hooks/exhaustive-deps
+
+  // Back to the flat screen: the room rests if a headset may want it again, else it is put away.
+  useEffect(() => {
+    if (mode !== 'flat' || !room.current || room.current.presenting) return
+    if (xrOk) return room.current.rest()
+    room.current.dispose()
+    room.current = null
+  }, [mode, xrOk])
   useEffect(() => () => room.current?.dispose(), [])
 
   const enter = () => {
@@ -116,7 +124,11 @@ function useSpace({ s, members, face, names, speaker, fail }) {
       const module = mod || (await loadRoom())
       setMod(module)
       setMode('preview')
-      requestAnimationFrame(() => ensure(module)?.sound())
+      requestAnimationFrame(() => {
+        const r = ensure(module)
+        r?.wake()
+        r?.sound()
+      })
     } catch (error) {
       fail(new Error(`The 3D view did not load: ${error.message}`))
     }

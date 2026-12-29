@@ -17,7 +17,8 @@ function sheet(w, h, map = null, opts = {}) {
   return new THREE.Mesh(new THREE.PlaneGeometry(w, h), new THREE.MeshBasicMaterial({ map, transparent: true, ...(map ? {} : { color: C(COLORS.board) }), ...opts }))
 }
 
-function setMap(mesh, map) {
+function setMap(mesh, map, renderer = null) {
+  renderer?.initTexture(map) // sent to the graphics card now, not in the middle of a headset frame
   mesh.material.map?.dispose()
   mesh.material.map = map
   mesh.material.color.set(0xffffff)
@@ -29,7 +30,12 @@ function setMap(mesh, map) {
  * ({ action: show|version|apply|reject, … }), `talk(down)` holds or lets go of the
  * microphone, `left()` is called when the headset session ends, `walked(t)` when you
  * have walked to the board (t near 1) or back to your seat (near 0). Returns
- * { update(view), enterVR(), exitVR(), walk(t), dispose(), presenting }.
+ * { update(view), prepare(), enterVR(), exitVR(), wake(), rest(), walk(t), dispose(), presenting }.
+ *
+ * Starting the sound and building the room's shaders each hold the page up for a second
+ * or more. Done on the press that enters VR, that is enough for the browser to call the
+ * page unresponsive, so prepare() does both beforehand and the room rests, drawing
+ * nothing, until it is wanted.
  */
 export function createRoom(host, { act, talk, left, walked = () => {} }) {
   const renderer = new THREE.WebGLRenderer({ antialias: true })
@@ -39,6 +45,7 @@ export function createRoom(host, { act, talk, left, walked = () => {} }) {
   host.appendChild(renderer.domElement)
   renderer.domElement.style.display = 'block'
 
+  let gone = false
   const targets = [] // meshes that do something when pointed at and pressed
   const scene = new THREE.Scene()
   scene.background = C(COLORS.bg)
@@ -254,12 +261,18 @@ export function createRoom(host, { act, talk, left, walked = () => {} }) {
   // ---------------------------------------------------------------- voices from their seats
   let audio = null
   let spotOf = () => ({ x: BOARD.x, y: BOARD.y, z: BOARD.z })
-  function startSound() {
-    if (audio) return audio.resume()
+  function openSound() {
+    if (audio) return
     audio = new AudioContext()
     const sink = speakerId()
     if (sink && audio.setSinkId) audio.setSinkId(sink).catch(() => {})
-    unroute = routeVoice((el, who) => {
+  }
+  function startSound() {
+    openSound()
+    audio.resume()
+    if (routed) return
+    routed = true
+    const back = routeVoice((el, who) => {
       const at = spotOf(who)
       const source = audio.createMediaElementSource(el)
       const pan = new PannerNode(audio, { panningModel: 'HRTF', distanceModel: 'inverse', refDistance: 1.2, rolloffFactor: 0.5, positionX: at.x, positionY: at.y, positionZ: at.z })
@@ -267,7 +280,13 @@ export function createRoom(host, { act, talk, left, walked = () => {} }) {
       el.addEventListener('ended', () => source.disconnect(), { once: true })
       return true
     })
+    unroute = () => {
+      routed = false
+      unroute = () => {}
+      back()
+    }
   }
+  let routed = false
   let unroute = () => {}
   const ear = { p: new THREE.Vector3(), q: new THREE.Quaternion(), f: new THREE.Vector3(), u: new THREE.Vector3() }
   function listen(cam) {
@@ -346,7 +365,7 @@ export function createRoom(host, { act, talk, left, walked = () => {} }) {
       const thinking = showing.thinking.has(m.id)
       const status = speaking ? 'Speaking' : thinking ? (drawingBy === m.id ? 'Drawing…' : 'Thinking…') : 'Listening'
       const look = { face: m.face, name: m.name, role: m.role, status, tone: speaking ? 'cyan' : thinking ? 'amber' : '' }
-      if (changed(`card ${m.id}`, look)) paint(`card ${m.id}`, card(look), (t) => setMap(p.face, t))
+      if (changed(`card ${m.id}`, look)) paint(`card ${m.id}`, card(look), (t) => setMap(p.face, t, renderer))
     }
 
     // The board: the one shown (or the stories), its version, the other boards' titles.
@@ -354,7 +373,7 @@ export function createRoom(host, { act, talk, left, walked = () => {} }) {
     const shown = stories ? null : s.boards.find((b) => b.id === s.shown) || s.boards.at(-1) || null
     shownBoard = shown
     const html = stories ? storiesSvg(s.stories.items, { wrapped: s.stories.wrapped, epic: s.stories.epic }) : shown?.html || ''
-    if (changed('board', [stories ? 'stories' : shown?.id, shown?.at, html.length, html.slice(0, 200)])) paint('board', paintBoard(html, { empty: s.drawing ? 'The first board is being drawn…' : 'Nothing on the board yet.' }), (t) => setMap(boardMesh, t))
+    if (changed('board', [stories ? 'stories' : shown?.id, shown?.at, html.length, html.slice(0, 200)])) paint('board', paintBoard(html, { empty: s.drawing ? 'The first board is being drawn…' : 'Nothing on the board yet.' }), (t) => setMap(boardMesh, t, renderer))
     const tabList = [...s.boards.map((b) => ({ id: b.id, title: b.title })), ...(s.stories ? [{ id: 'stories', title: `Stories (${s.stories.items.length})` }] : [])]
     const on = stories ? 'stories' : shown?.id
     if (changed('tabs', [tabList, on])) {
@@ -388,7 +407,7 @@ export function createRoom(host, { act, talk, left, walked = () => {} }) {
     // A drawing waiting for your yes.
     proposal.visible = Boolean(s.proposal)
     if (s.proposal && changed('proposal', [s.proposal.id, s.proposal.html.length])) {
-      paint('proposal', paintBoard(s.proposal.html, { w: 1536, h: 864 }), (t) => setMap(propBoard, t))
+      paint('proposal', paintBoard(s.proposal.html, { w: 1536, h: 864 }), (t) => setMap(propBoard, t, renderer))
       setMap(propTitle, label(`Waiting for your yes: ${s.proposal.title}`, { w: 1536, h: 160, size: 52, color: COLORS.amber, bg: '' }))
     }
 
@@ -495,7 +514,57 @@ export function createRoom(host, { act, talk, left, walked = () => {} }) {
     listen(cam)
     renderer.render(scene, camera)
   }
-  renderer.setAnimationLoop(frame)
+  // Resting, the room is kept but not drawn, and voices play as they do on the flat screen.
+  let awake = false
+  function wake() {
+    if (awake || gone) return
+    awake = true
+    before = performance.now()
+    renderer.setAnimationLoop(frame)
+  }
+  function rest() {
+    if (!awake || renderer.xr.isPresenting) return
+    awake = false
+    renderer.setAnimationLoop(null)
+    unroute()
+  }
+
+  /**
+   * Everything slow about going in, done ahead: the sound, the shaders for the headset's
+   * own kind of picture, and telling the browser this canvas is for a headset.
+   */
+  let ready = null
+  function prepare() {
+    return (ready ||= (async () => {
+      try {
+        await renderer.getContext().makeXRCompatible?.()
+      } catch {
+        /* entering VR asks again and says what is wrong */
+      }
+      if (gone) return
+      // three builds a different shader for a headset's picture than for the page's.
+      const eye = new THREE.WebGLRenderTarget(4, 4, { colorSpace: THREE.SRGBColorSpace })
+      eye.isXRRenderTarget = true
+      // Everything counts, also what is hidden or out of view now.
+      const all = []
+      scene.traverse((o) => all.push([o, o.visible, o.frustumCulled]))
+      const draw = (fn) => {
+        for (const [o] of all) Object.assign(o, { visible: true, frustumCulled: false })
+        const was = renderer.getRenderTarget()
+        renderer.setRenderTarget(eye)
+        const out = fn()
+        renderer.setRenderTarget(was)
+        for (const [o, visible, frustumCulled] of all) Object.assign(o, { visible, frustumCulled })
+        return out
+      }
+      await draw(() => renderer.compileAsync(scene, camera))
+      if (gone) return
+      draw(() => renderer.render(scene, camera)) // the first use of a shader is slow too
+      eye.dispose()
+      if (gone) return
+      openSound()
+    })())
+  }
 
   // ---------------------------------------------------------------- size, VR, the end
   const fit = () => {
@@ -517,6 +586,7 @@ export function createRoom(host, { act, talk, left, walked = () => {} }) {
    * browser opens a headset session only in answer to one.
    */
   function enterVR() {
+    wake()
     const asking = navigator.xr.requestSession('immersive-vr', { optionalFeatures: ['local-floor'] })
     startSound()
     return asking.then(async (session) => {
@@ -535,11 +605,13 @@ export function createRoom(host, { act, talk, left, walked = () => {} }) {
     renderer.xr.getSession()?.end()
   }
 
-  let gone = false
   return {
     update,
+    prepare,
     enterVR,
     exitVR,
+    wake,
+    rest,
     /** Walks you to the board (1) or back to your seat (0), or anywhere between. */
     walk,
     /** Starts the voices from their seats in a tab, after a click. */
