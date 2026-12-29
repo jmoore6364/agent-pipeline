@@ -587,7 +587,9 @@ export function createRoom(host, { act, talk, left, walked = () => {} }) {
    */
   function enterVR() {
     wake()
-    const asking = navigator.xr.requestSession('immersive-vr', { optionalFeatures: ['local-floor'] })
+    // three.js draws through XR layers where the browser has them, and the browser takes a
+    // layer only from a session that asked for them.
+    const asking = navigator.xr.requestSession('immersive-vr', { optionalFeatures: ['local-floor', 'layers'] })
     startSound()
     return asking.then(async (session) => {
       session.addEventListener('end', () => {
@@ -596,7 +598,12 @@ export function createRoom(host, { act, talk, left, walked = () => {} }) {
         fit()
         left()
       })
-      await renderer.xr.setSession(session)
+      try {
+        await renderer.xr.setSession(session)
+      } catch (error) {
+        await session.end().catch(() => {}) // else the headset waits for a picture that never comes
+        throw error
+      }
       leave.visible = true
     })
   }
