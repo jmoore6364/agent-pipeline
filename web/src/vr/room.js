@@ -582,13 +582,28 @@ export function createRoom(host, { act, talk, left, walked = () => {} }) {
   fit()
 
   /**
+   * three.js draws through XR layers whenever the browser knows them. A session that was
+   * not granted them takes such a layer without a word and then never asks for a frame, so
+   * for that session layers are hidden and three draws the older way, which always works.
+   */
+  async function startOn(session) {
+    const binding = globalThis.XRWebGLBinding?.prototype
+    const layers = binding && Object.getOwnPropertyDescriptor(binding, 'createProjectionLayer')
+    if (!layers || session.enabledFeatures?.includes('layers')) return renderer.xr.setSession(session)
+    delete binding.createProjectionLayer
+    try {
+      await renderer.xr.setSession(session)
+    } finally {
+      Object.defineProperty(binding, 'createProjectionLayer', layers)
+    }
+  }
+
+  /**
    * Goes into the headset. Call it straight from a click or a controller press: the
    * browser opens a headset session only in answer to one.
    */
   function enterVR() {
     wake()
-    // three.js draws through XR layers where the browser has them, and the browser takes a
-    // layer only from a session that asked for them.
     const asking = navigator.xr.requestSession('immersive-vr', { optionalFeatures: ['local-floor', 'layers'] })
     startSound()
     return asking.then(async (session) => {
@@ -599,7 +614,7 @@ export function createRoom(host, { act, talk, left, walked = () => {} }) {
         left()
       })
       try {
-        await renderer.xr.setSession(session)
+        await startOn(session)
       } catch (error) {
         await session.end().catch(() => {}) // else the headset waits for a picture that never comes
         throw error
