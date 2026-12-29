@@ -153,3 +153,14 @@ export function storiesSvg(stories, { wrapped = false, epic = null } = {}) {
   const head = epic ? lines(`Epic #${epic.issue}: ${epic.title}, in build order (not queued)`, 64, 1)[0] : wrapped ? 'The stories, now GitHub issues (not queued)' : 'The stories, drafted: they become issues when you wrap up'
   return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${W} ${H}" width="${W}" height="${H}"><style>text{font-family:Segoe UI,Arial,sans-serif}</style><rect width="${W}" height="${H}" fill="#0B1220"/><text x="${gap}" y="60" font-size="34" font-weight="700" fill="#E6EDF7">${esc(head)}</text>${more > 0 ? `<text x="${W - gap}" y="60" font-size="24" fill="#8FA3C2" text-anchor="end">and ${more} more on the screen</text>` : ''}${cards.join('')}${items.length ? '' : `<text x="${gap}" y="200" font-size="30" fill="#8FA3C2">No stories yet.</text>`}</svg>`
 }
+
+/**
+ * Where to put what the headset measures from, so that a head now at `head` ({ x, y, z },
+ * turned by `yaw`) sits at the table: over its seat, at `eye` height, facing the board.
+ * What the headset takes for the floor, and which way it calls forward, then don't matter.
+ */
+export function seatFor(head, yaw, eye) {
+  const c = Math.cos(-yaw)
+  const s = Math.sin(-yaw)
+  return { x: -(c * head.x + s * head.z), y: eye - head.y, z: -(c * head.z - s * head.x), turn: -yaw }
+}

@@ -79,3 +79,21 @@ test('the stories paint as a drawing: escaped, in lines, six at most', () => {
   // With an epic, the board says which one, and that the stories are in build order.
   assert.match(storiesSvg([story(1)], { wrapped: true, epic: { issue: 36, title: 'Shop MVP', stories: 2 } }), /Epic #36: Shop MVP, in build order \(not queued\)/)
 })
+
+test('sitting down puts the head over the seat at eye height, facing the board', async () => {
+  const { seatFor } = await import('../web/src/vr/layout.js')
+  for (const [head, yaw] of [
+    [{ x: 0, y: 0.4, z: 0 }, 0],
+    [{ x: 1.3, y: 1.7, z: -0.8 }, 2.1],
+    [{ x: -0.5, y: 0.2, z: 2 }, -1.2]
+  ]) {
+    const to = seatFor(head, yaw, 1.2)
+    // A group turned by `turn` about y, then moved.
+    const turned = (x, z) => ({ x: Math.cos(to.turn) * x + Math.sin(to.turn) * z, z: Math.cos(to.turn) * z - Math.sin(to.turn) * x })
+    const p = turned(head.x, head.z)
+    assert.ok(Math.abs(p.x + to.x) < 1e-9 && Math.abs(p.z + to.z) < 1e-9)
+    assert.ok(Math.abs(head.y + to.y - 1.2) < 1e-9)
+    const f = turned(-Math.sin(yaw), -Math.cos(yaw)) // where the head looks
+    assert.ok(Math.abs(f.x) < 1e-9 && Math.abs(f.z + 1) < 1e-9)
+  }
+})
