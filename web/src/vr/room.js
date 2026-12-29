@@ -5,7 +5,7 @@
 // 3D preview you look around with the mouse.
 import * as THREE from 'three'
 import { routeVoice, speakerId } from '../voice.js'
-import { BOARD, CAPTION, PROPOSAL, TABLE, captionOf, seats, storiesSvg, voiceSpot, walkAt } from './layout.js'
+import { BOARD, CAPTION, PROPOSAL, TABLE, captionOf, seatFor, seats, storiesSvg, voiceSpot, walkAt } from './layout.js'
 import { COLORS, board as paintBoard, card, label } from './paint.js'
 
 const EYE = 1.2 // a seated head, for the preview; a headset knows its own height
@@ -53,7 +53,9 @@ export function createRoom(host, { act, talk, left, walked = () => {} }) {
   const camera = new THREE.PerspectiveCamera(70, 1, 0.05, 40)
   camera.position.set(0, EYE, 0)
   const rig = new THREE.Group() // what the headset moves inside; you sit at its origin
-  rig.add(camera)
+  const seat = new THREE.Group() // between the two: puts your head at the table, whatever the headset takes for the floor
+  seat.add(camera)
+  rig.add(seat)
   scene.add(rig)
   scene.add(new THREE.HemisphereLight(0x9fc3ff, 0x0a1020, 1.4))
   const lamp = new THREE.PointLight(0x5cd6ff, 6, 8)
@@ -130,7 +132,7 @@ export function createRoom(host, { act, talk, left, walked = () => {} }) {
 
   // Leave VR, by your right hand, wherever you are.
   const leave = button('Leave VR', COLORS.coral, () => exitVR())
-  leave.position.set(0.5, TABLE.top + 0.09, -0.62)
+  leave.position.set(0.7, TABLE.top + 0.08, -0.46) // clear of the caption
   leave.lookAt(0, EYE, 0)
   leave.visible = false
   rig.add(leave)
@@ -184,7 +186,8 @@ export function createRoom(host, { act, talk, left, walked = () => {} }) {
 
   // In the headset: a ray from each controller. The trigger presses what it points at (the
   // board walks you to it), or else holds the microphone open like Hold to talk. The grip,
-  // pointed at the board, walks you up to it, and anywhere once there, back to your seat.
+  // pointed at the board, walks you up to it, and anywhere once there, back to your seat;
+  // held for a second, it sits you down at the table again.
   const controllers = [0, 1].map((i) => {
     const c = renderer.xr.getController(i)
     const ray = new THREE.Line(new THREE.BufferGeometry().setFromPoints([new THREE.Vector3(0, 0, 0), new THREE.Vector3(0, 0, -1)]), new THREE.LineBasicMaterial({ color: COLORS.cyan, transparent: true, opacity: 0.7 }))
@@ -200,13 +203,15 @@ export function createRoom(host, { act, talk, left, walked = () => {} }) {
       if (c.userData.talking) talk(false)
       c.userData.talking = false
     })
+    c.addEventListener('squeezeend', () => (c.userData.held = 0))
     c.addEventListener('squeezestart', () => {
+      c.userData.held = performance.now()
       if (goal > 0.5) walk(0)
       else if (c.userData.hit?.object.userData.board) walk(1)
     })
     c.addEventListener('connected', (e) => (c.userData.source = e.data))
     c.addEventListener('disconnected', () => (c.userData.source = null))
-    rig.add(c)
+    seat.add(c)
     return c
   })
 
@@ -436,6 +441,36 @@ export function createRoom(host, { act, talk, left, walked = () => {} }) {
     }
   }
 
+  // ---------------------------------------------------------------- sitting you at the table
+  const SETTLE = 20000 // ms after going in: time to put the headset on
+  let settle = null // { until, at (seated for this head), last, since (still from) }
+  const look = new THREE.Vector3()
+  function sitDown() {
+    look.set(0, 0, -1).applyQuaternion(camera.quaternion)
+    const to = seatFor(camera.position, Math.atan2(-look.x, -look.z), EYE)
+    seat.position.set(to.x, to.y, to.z)
+    seat.rotation.y = to.turn
+  }
+  const settleIn = () => (settle = { until: performance.now() + SETTLE, frames: 0, at: null, last: new THREE.Vector3(), since: 0 })
+  /** Seats you as you go in, and again if the headset was put on, or moved, only after that. */
+  function settling(now) {
+    // The first frames still have the page's own camera, not your head.
+    if (!settle || ++settle.frames < 4) return
+    const head = camera.position
+    if (!settle.at) {
+      sitDown()
+      settle.at = head.clone()
+    }
+    if (head.distanceTo(settle.last) > 0.04) {
+      settle.last.copy(head)
+      settle.since = now
+    } else if (now - settle.since > 700 && head.distanceTo(settle.at) > 0.2) {
+      sitDown()
+      settle.at.copy(head)
+    }
+    if (now > settle.until) settle = null
+  }
+
   // ---------------------------------------------------------------- each frame
   const started = performance.now()
   const m4 = new THREE.Matrix4()
@@ -483,8 +518,13 @@ export function createRoom(host, { act, talk, left, walked = () => {} }) {
     drawingNote.material.opacity = 0.6 + Math.sin(t * 4) * 0.4
 
     if (xr) {
+      settling(nowMs)
       const pointed = []
       for (const c of controllers) {
+        if (c.userData.held && nowMs - c.userData.held > 1000) {
+          c.userData.held = 0
+          sitDown()
+        }
         m4.identity().extractRotation(c.matrixWorld)
         origin.setFromMatrixPosition(c.matrixWorld)
         dir.set(0, 0, -1).applyMatrix4(m4)
@@ -582,24 +622,48 @@ export function createRoom(host, { act, talk, left, walked = () => {} }) {
   fit()
 
   /**
+   * three.js draws through XR layers whenever the browser knows them. A session that was
+   * not granted them takes such a layer without a word and then never asks for a frame, so
+   * for that session layers are hidden and three draws the older way, which always works.
+   */
+  async function startOn(session) {
+    const binding = globalThis.XRWebGLBinding?.prototype
+    const layers = binding && Object.getOwnPropertyDescriptor(binding, 'createProjectionLayer')
+    if (!layers || session.enabledFeatures?.includes('layers')) return renderer.xr.setSession(session)
+    delete binding.createProjectionLayer
+    try {
+      await renderer.xr.setSession(session)
+    } finally {
+      Object.defineProperty(binding, 'createProjectionLayer', layers)
+    }
+  }
+
+  /**
    * Goes into the headset. Call it straight from a click or a controller press: the
    * browser opens a headset session only in answer to one.
    */
   function enterVR() {
     wake()
-    // three.js draws through XR layers where the browser has them, and the browser takes a
-    // layer only from a session that asked for them.
     const asking = navigator.xr.requestSession('immersive-vr', { optionalFeatures: ['local-floor', 'layers'] })
     startSound()
     return asking.then(async (session) => {
       session.addEventListener('end', () => {
         leave.visible = false
+        settle = null
+        seat.position.set(0, 0, 0)
+        seat.rotation.y = 0
         camera.position.set(0, EYE + walkAt(at).rise, 0)
         fit()
         left()
       })
       try {
-        await renderer.xr.setSession(session)
+        settleIn()
+        let hidden = false
+        session.addEventListener('visibilitychange', () => {
+          if (session.visibilityState === 'visible' && hidden) settleIn() // the headset was off
+          hidden = session.visibilityState === 'hidden'
+        })
+        await startOn(session)
       } catch (error) {
         await session.end().catch(() => {}) // else the headset waits for a picture that never comes
         throw error
