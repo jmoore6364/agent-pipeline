@@ -132,7 +132,7 @@ export function createRoom(host, { act, talk, left, walked = () => {} }) {
 
   // Leave VR, by your right hand, wherever you are.
   const leave = button('Leave VR', COLORS.coral, () => exitVR())
-  leave.position.set(0.66, TABLE.top - 0.02, -0.5) // clear of the caption
+  leave.position.set(0.7, TABLE.top + 0.08, -0.46) // clear of the caption
   leave.lookAt(0, EYE, 0)
   leave.visible = false
   rig.add(leave)
