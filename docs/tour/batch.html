@@ -32,7 +32,15 @@
 <li><b>A question:</b> the story is blocked with it as a comment. Answer on the issue and press Try again; agents read your comments.</li>
 <li><b>The base branch is broken</b> before any agent changed anything: no story is blamed, they go back in the queue, and the runner stops with the failing output and <b>Fix with an agent</b>.</li>
 <li><b>Already done:</b> a story the agent finds already in the code is labelled <code>agent:done</code>, not blocked.</li>
-<li><b>Features:</b> an issue with sub-issues is built as one batch, in rounds of ten, and closed when the last sub-story is in.</li></ul>
+<li><b>Features:</b> an issue with sub-issues is built as one batch, in rounds of ten, and closed when the last sub-story is in. Sub-issues work, and so does a task list such as <code>- [ ] #12 Its title</code>.</li></ul>
+<h2>A runner you can leave alone</h2><ul class="points">
+<li><b>It checks its own code before each batch,</b> never during one. If agent-pipeline was updated, it hands over to a new runner on the new code. If its folder is gone, it stops, says why, and the stories stay queued.</li>
+<li><b>A restart of the computer doesn't leave a repo stuck.</b> A runner shows it is alive every 30 seconds, so one that is gone no longer blocks the next.</li>
+<li><b>Checks written for bash work on Windows.</b> Story checks, previews and releases all use the bash that comes with Git.</li></ul>
+<h2>Running the code in a box <small class="dim">trial</small></h2><p>A repo can have its setup, checks and agent commands run in a Docker container instead of on your computer. It is off unless the repo's config turns it on.</p><ul class="points">
+<li><b>Nothing is shared:</b> no folder of your computer is mounted, and there is no network except to package registries while setup runs.</li>
+<li><b>New packages are checked first.</b> An agent asks for one by name; the pipeline checks that it exists, that the version is at least a week old, and that no vulnerability is known for it. In a repo that adds one, the pull request is held for you.</li>
+<li><b>Go modules too:</b> they come through the same gate, and it picks a version that builds with the Go in the box.</li></ul>
 <p class="note">Screens on this site are drawn for illustration, with made-up repos and stories. The <a href="https://github.com/jmoore6364/agent-pipeline#readme">README</a> is the full reference.</p>
 <div class="next"><span><a href="comms.html">&larr; Comms and voice</a></span><span><a href="approvals.html">Approvals and risk &rarr;</a></span></div>
 </main></body></html>
